@@ -1,0 +1,120 @@
+package metadata
+
+import (
+	"context"
+	"reflect"
+	"testing"
+)
+
+type fake struct {
+	id    string
+	cs    []Candidate
+	err   error
+	calls *int
+}
+
+func (f fake) Capabilities() Capabilities  { return Capabilities{ID: f.id} }
+func (f fake) Check(context.Context) error { return nil }
+func (f fake) Lookup(context.Context, MetadataQuery) ([]Candidate, error) {
+	if f.calls != nil {
+		*f.calls++
+	}
+	return f.cs, f.err
+}
+func candidate(adapter, title string) Candidate {
+	return Candidate{RequestedIdentity: "IPX-535", ReportedIdentity: "IPX-535", Source: Source{Adapter: adapter, Upstream: "JAV321"}, Metadata: Metadata{Number: "IPX-535", Title: title}}
+}
+func TestSelectionMergeLockAndProvenance(t *testing.T) {
+	a, b := candidate("metatube", "primary"), candidate("r18dev", "secondary")
+	a.Metadata.Actors = []string{"A"}
+	b.Metadata.Actors = []string{"Alias A", "B"}
+	b.Metadata.Runtime = 120
+	ac, bc := 0, 0
+	c := Coordinator{Adapters: map[string]Adapter{"metatube": fake{cs: []Candidate{a}, calls: &ac}, "r18dev": fake{cs: []Candidate{b}, calls: &bc}}}
+	q := MetadataQuery{Number: "ipx-535"}
+	s := Selection{Adapters: []AdapterSelection{{Adapter: "metatube"}}}
+	r, err := c.Lookup(context.Background(), q, s)
+	if err != nil || ac != 1 || bc != 0 || r.Metadata.Title != "primary" {
+		t.Fatalf("single selection: %+v %v", r, err)
+	}
+	s.Adapters = append(s.Adapters, AdapterSelection{Adapter: "r18dev"})
+	s.Overrides = map[string]Override{"title": {Value: "manual", Locked: true}}
+	for i := 0; i < 2; i++ {
+		r, err = c.Lookup(context.Background(), q, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Metadata.Title != "manual" || !r.Provenance["title"].Locked || r.Metadata.Runtime != 120 || len(r.Metadata.Actors) != 1 || r.Metadata.Actors[0] != "A" {
+			t.Fatalf("merge: %+v", r)
+		}
+		if len(r.Differences["actors"]) != 2 || len(r.IndependentUpstreams) != 1 {
+			t.Fatalf("provenance: %+v", r)
+		}
+	}
+}
+
+func TestCoordinatorAppliesVocabularyAndGenreRulesToMergedMetadata(t *testing.T) {
+	source := candidate("metatube", "IPX-535 未规范标题")
+	source.Metadata.Genres = []string{"剧情", "动作", "Comedy"}
+	coordinator := Coordinator{Adapters: map[string]Adapter{"metatube": fake{cs: []Candidate{source}}}}
+	selection := Selection{
+		Adapters: []AdapterSelection{{Adapter: "metatube"}},
+		Normalization: NormalizationRules{
+			WordReplacements:  []TextReplacement{{From: "未规范", To: "标准", MatchMode: "exact"}},
+			GenreReplacements: []GenreReplacement{{From: "剧情", To: "Drama"}, {From: "动作", To: "Action"}},
+			IgnoredGenres:     []string{"action"},
+			FavoriteGenres:    []string{"Drama"},
+		},
+	}
+
+	result, err := coordinator.Lookup(context.Background(), MetadataQuery{Number: "IPX-535"}, selection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Metadata.Title != "IPX-535 标准标题" {
+		t.Fatalf("coordinator did not apply word replacements: %q", result.Metadata.Title)
+	}
+	if want := []string{"Drama", "Comedy"}; !reflect.DeepEqual(result.Metadata.Genres, want) {
+		t.Fatalf("coordinator genres = %#v, want %#v", result.Metadata.Genres, want)
+	}
+	if len(result.Warnings) == 0 {
+		t.Fatal("normalized metadata did not report that vocabulary rules were applied")
+	}
+	if len(result.Outcomes) != 1 || len(result.Outcomes[0].Candidates) != 1 || result.Outcomes[0].Candidates[0].Metadata.Title != source.Metadata.Title || !reflect.DeepEqual(result.Outcomes[0].Candidates[0].Metadata.Genres, source.Metadata.Genres) {
+		t.Fatalf("source candidate was mutated by normalization: %+v", result.Outcomes)
+	}
+}
+
+func TestPartialFailureAndIdentityBlock(t *testing.T) {
+	a := candidate("metatube", "primary")
+	c := Coordinator{Adapters: map[string]Adapter{"metatube": fake{cs: []Candidate{a}}, "r18dev": fake{err: NewError(Unavailable, "unavailable", true)}}}
+	s := Selection{Adapters: []AdapterSelection{{Adapter: "metatube"}, {Adapter: "r18dev"}}}
+	q := MetadataQuery{Number: "IPX-535"}
+	r, err := c.Lookup(context.Background(), q, s)
+	if err != nil || r.Metadata.Title != "primary" || !r.NeedsReview || len(r.Outcomes) != 2 {
+		t.Fatalf("partial: %+v %v", r, err)
+	}
+	b := candidate("r18dev", "wrong")
+	b.ReportedIdentity = "IPX-534"
+	c.Adapters["r18dev"] = fake{cs: []Candidate{b}}
+	r, err = c.Lookup(context.Background(), q, s)
+	if err != nil || r.Metadata.Title != "" || !r.NeedsReview || len(r.Outcomes[0].Candidates) != 1 {
+		t.Fatalf("identity must block: %+v %v", r, err)
+	}
+	c.Adapters["r18dev"] = fake{err: NewError(IdentityConflict, "upstream identity conflict", false)}
+	r, _ = c.Lookup(context.Background(), q, s)
+	if r.Metadata.Title != "" {
+		t.Fatal("upstream identity conflict merged")
+	}
+}
+func TestIdentityNormalizationIsConservative(t *testing.T) {
+	if NormalizeNumber(" ipx-00535 ") != "IPX-00535" {
+		t.Fatal("zeros removed")
+	}
+	q := MetadataQuery{Number: "IPX-535"}
+	c := candidate("test", "title")
+	c.ReportedIdentity = "ipx00535"
+	if ValidateCandidate(q, c) == nil {
+		t.Fatal("content ID used as public ID")
+	}
+}

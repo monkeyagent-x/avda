@@ -1,0 +1,16 @@
+[Unit]
+Description=AVDA JavDB Chrome debugger
+After=docker.service network-online.target
+Wants=docker.service
+# Optional login browser. AVDA_JAVDB_BROWSER_MODE=docker attaches here.
+# Imported Cookie requests do not use this process.
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/docker run --rm --name avda-javdb-chrome --network host --shm-size=1g --entrypoint chromium lscr.io/linuxserver/chromium:latest --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage --disable-blink-features=AutomationControlled --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 --user-data-dir=/tmp/avda-javdb-chrome about:blank
+ExecStop=/usr/bin/docker rm -f avda-javdb-chrome
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

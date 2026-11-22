@@ -1,0 +1,10 @@
+.git
+.env
+.env.*
+data
+bin
+artifacts
+feasibility-poc
+web/node_modules
+web/dist
+internal/webui/assets

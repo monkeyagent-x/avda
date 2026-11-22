@@ -1,0 +1,10 @@
+services:
+  avda:
+    environment:
+      AVDA_JAVDB_KEY_FILE: /run/secrets/javdb_encryption_key
+    secrets:
+      - javdb_encryption_key
+
+secrets:
+  javdb_encryption_key:
+    file: ${AVDA_JAVDB_KEY_HOST:?Set AVDA_JAVDB_KEY_HOST to the encryption key file}

@@ -1,0 +1,76 @@
+# Binaries and build outputs
+/bin/
+/avda
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.out
+
+# Frontend build artifacts & caches
+/web/node_modules/
+/web/dist/
+/web/tsconfig.tsbuildinfo
+*.tsbuildinfo
+/internal/webui/assets/*
+!/internal/webui/assets/.keep
+
+# Environment variables & local secrets
+.env
+.env.*
+!.env.example
+*.local
+
+# User data, private databases & locks
+/data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.lock
+*.lock.tmp
+
+# Private keys, certificates & credentials
+*.key
+*.pem
+*.crt
+*.pfx
+*.p12
+
+# Local runtime inspection artifacts & audit logs (containing real media library paths)
+/artifacts/
+*.log
+logs/
+
+# Agent runtime caches, screenshots & local skill installations
+/.taste-skill/
+/.impeccable/
+/.agents/
+/.claude/
+/.avda-backups/
+skills-lock.json
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# OS metadata & editor configs
+.DS_Store
+.DS_Store?
+._*
+Thumbs.db
+ehthumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Local docs & deployment status
+docs/local
+*STATUS*.md
+deploy/STATUS.md

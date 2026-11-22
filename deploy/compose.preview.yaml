@@ -1,0 +1,21 @@
+# Optional read-only media access for metadata tasks and file previews.
+# docker compose -f deploy/compose.yaml -f deploy/compose.preview.yaml up -d --build
+# Both host directories must already exist. Nothing in this overlay permits media writes.
+services:
+  avda:
+    environment:
+      AVDA_IMPORT_ROOT: /media/incoming
+      AVDA_LIBRARY_ROOT: /media/library
+    volumes:
+      - type: bind
+        source: ${AVDA_IMPORT_DIR:?Set AVDA_IMPORT_DIR to an existing isolated sample directory}
+        target: /media/incoming
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${AVDA_LIBRARY_DIR:?Set AVDA_LIBRARY_DIR to an existing preview destination directory}
+        target: /media/library
+        read_only: true
+        bind:
+          create_host_path: false

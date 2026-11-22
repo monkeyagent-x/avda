@@ -1,0 +1,10 @@
+services:
+  avda:
+    environment:
+      AVDA_ARIA2_KEY_FILE: /run/secrets/aria2_encryption_key
+    secrets:
+      - aria2_encryption_key
+
+secrets:
+  aria2_encryption_key:
+    file: ${AVDA_ARIA2_KEY_HOST:?Set AVDA_ARIA2_KEY_HOST to the encryption key file}

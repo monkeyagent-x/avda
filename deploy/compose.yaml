@@ -1,0 +1,37 @@
+services:
+  avda:
+    build:
+      context: ..
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8787:8787"
+    environment:
+      AVDA_ADDR: "0.0.0.0:8787"
+      AVDA_DB_PATH: "/data/avda.db"
+      AVDA_ADMIN_TOKEN: "${AVDA_ADMIN_TOKEN:?Set AVDA_ADMIN_TOKEN before starting}"
+      AVDA_TRUSTED_PROXY_CIDRS: "${AVDA_TRUSTED_PROXY_CIDRS:-}"
+      AVDA_JAVDB_KEY_FILE: "${AVDA_JAVDB_KEY_FILE:-}"
+      AVDA_ARIA2_KEY_FILE: "${AVDA_ARIA2_KEY_FILE:-}"
+      AVDA_METATUBE_URL: "${AVDA_METATUBE_URL:-}"
+      AVDA_METATUBE_TOKEN: "${AVDA_METATUBE_TOKEN:-}"
+      AVDA_JELLYFIN_URL: "${AVDA_JELLYFIN_URL:-}"
+      AVDA_JELLYFIN_API_KEY: "${AVDA_JELLYFIN_API_KEY:-}"
+      AVDA_JELLYFIN_USER_ID: "${AVDA_JELLYFIN_USER_ID:-}"
+      AVDA_NOTION_TOKEN: "${AVDA_NOTION_TOKEN:-}"
+      AVDA_NOTION_DATA_SOURCE_ID: "${AVDA_NOTION_DATA_SOURCE_ID:-}"
+      AVDA_NOTION_API_VERSION: "${AVDA_NOTION_API_VERSION:-}"
+    volumes:
+      - avda_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    group_add:
+      - "${AVDA_SECRET_GID:-43500}"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  avda_data:

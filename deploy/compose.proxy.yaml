@@ -1,0 +1,21 @@
+# Attach AVDA to a private, dedicated Docker network shared with Nginx Proxy Manager.
+# Create the external network and connect the NPM container once; see README.md.
+services:
+  avda:
+    build:
+      args:
+        AVDA_WEB_BASE: "/avda/"
+    environment:
+      AVDA_TRUSTED_PROXY_CIDRS: "172.29.10.0/29"
+      AVDA_ALLOW_HTTP_BROWSER_CONTROL: "true"
+      AVDA_BASE_PATH: "/avda"
+    networks:
+      default: {}
+      avda_proxy:
+        aliases:
+          - avda
+
+networks:
+  avda_proxy:
+    name: avda-proxy
+    external: true

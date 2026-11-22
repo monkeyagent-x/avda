@@ -1,0 +1,19 @@
+# Optional exclusive-browser runtime. Combine with deploy/compose.yaml.
+# Chromium remains sandboxed and runs as the existing non-root AVDA user.
+services:
+  avda:
+    build:
+      args:
+        AVDA_WITH_CHROMIUM: "true"
+    environment:
+      AVDA_JAVDB_PROFILE_DIR: /data/javdb-chromium-profile
+      XDG_CONFIG_HOME: /tmp/.chromium
+      XDG_CACHE_HOME: /tmp/.chromium
+    volumes:
+      - javdb_chromium_profile:/data/javdb-chromium-profile
+    shm_size: 256m
+    security_opt:
+      - seccomp=/etc/docker/avda-chromium-seccomp.json
+
+volumes:
+  javdb_chromium_profile:

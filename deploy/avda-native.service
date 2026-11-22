@@ -1,0 +1,25 @@
+[Unit]
+Description=AVDA native validation instance
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=1000
+Group=1000
+SupplementaryGroups=avda-native
+WorkingDirectory=/opt/avda-native
+EnvironmentFile=/opt/avda-native/.env
+Environment=HOME=/opt/avda-native
+Environment=XDG_CACHE_HOME=/tmp
+ExecStart=/opt/avda-native/bin/avda
+Restart=on-failure
+RestartSec=2
+UMask=0077
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/avda-native/data /mnt/disk
+
+[Install]
+WantedBy=multi-user.target
