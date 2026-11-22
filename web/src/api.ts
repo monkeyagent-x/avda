@@ -489,11 +489,25 @@ export interface NFOPreviewResponse {
   };
 }
 export interface STRMReferenceResponse { content: string; valid: boolean; target?: string; warning?: string }
+export interface MediaServerInstance {
+  id: string;
+  name: string;
+  enabled: boolean;
+  provider: string;
+  url: string;
+  user_id: string;
+  api_key_set: boolean;
+  path_mapping?: { local_prefix: string; media_server_prefix: string };
+}
 export interface IntegrationConfig {
   can_save: boolean;
   notion: { data_source_id: string; api_version: string; token_set: boolean };
   jellyfin: { url: string; user_id: string; api_key_set: boolean };
-  media_server?: { provider: string; available_providers?: string[]; url: string; user_id: string; api_key_set: boolean };
+  media_server?: {
+    provider: string; available_providers?: string[]; url: string; user_id: string; api_key_set: boolean;
+    path_mapping?: { local_prefix: string; media_server_prefix: string };
+  };
+  media_servers?: MediaServerInstance[];
   metatube: { url: string; token_set: boolean };
   javlibrary: { cookie_set: boolean };
 }
@@ -526,7 +540,7 @@ export interface JellyfinRecord {
   production_year?: number;
   url?: string;
 }
-export interface JellyfinLibrary { id: string; name: string; collection_type?: string }
+export interface JellyfinLibrary { id: string; name: string; collection_type?: string; server_name?: string }
 export interface JellyfinLibraryItem { id: string; name: string; type: string; date_created?: string; production_year?: number; url?: string }
 export interface JellyfinLibraryPage { items: JellyfinLibraryItem[]; total: number }
 export interface NotionRecord {
@@ -677,6 +691,7 @@ export interface ExternalRecords {
 export interface ExternalIntegrationCheck {
   checked_at: string;
   media_server?: { status: ExternalConnectionStatus; error?: string };
+  media_servers?: { id: string; name: string; status: ExternalConnectionStatus | "disabled"; error?: string }[];
   jellyfin: { status: ExternalConnectionStatus; error?: string };
   notion: { status: ExternalConnectionStatus; error?: string };
   javlibrary: { status: ExternalConnectionStatus; error?: string };

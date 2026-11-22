@@ -37,7 +37,7 @@ export default function JellyfinLibraryPage({ onOpenWork }: { onOpenWork: (conte
       if (chosen?.collection_type?.toLowerCase() === "tvshows") setKind("Series");
       else if (chosen?.collection_type?.toLowerCase() === "movies") setKind("Movie");
     }).catch((cause: unknown) => {
-      if (active) setError(cause instanceof Error ? cause.message : "Jellyfin 媒体库暂时无法读取，请重试。");
+      if (active) setError(cause instanceof Error ? cause.message : "媒体库暂时无法读取，请重试。");
     }).finally(() => { if (active) setLibrariesLoading(false); });
     return () => { active = false; };
   }, [refreshKey]);
@@ -74,15 +74,15 @@ export default function JellyfinLibraryPage({ onOpenWork }: { onOpenWork: (conte
   return <section className="jellyfin-library-page" aria-labelledby="jellyfin-library-title">
     <header className="page-header jellyfin-library-header">
       <div>
-        <h1 id="jellyfin-library-title"><AppIcon className="page-title-icon" name="jellyfin" size={27} />Jellyfin 媒体库</h1>
-        <p>按 Jellyfin 中的影片与剧集浏览封面。这里展示的是媒体条目；服务器文件与 NFO 请在媒体目录中查看。</p>
+        <h1 id="jellyfin-library-title"><AppIcon className="page-title-icon" name="server" size={27} />媒体服务器库</h1>
+        <p>浏览 Jellyfin 或 Emby 中的影片与剧集。服务器文件与 NFO 可在媒体目录中查看。</p>
       </div>
       <Button type="button" className="text-button icon-button-label" disabled={librariesLoading || loading} onClick={() => setRefreshKey((value) => value + 1)}><AppIcon name="refresh" size={16} />{librariesLoading || loading ? "读取中…" : "重新读取"}</Button>
     </header>
 
-    {librariesLoading ? <div className="jellyfin-library-state" role="status" aria-busy="true">正在读取 Jellyfin 媒体库…</div> : error && !currentLibrary ? <div className="jellyfin-library-state" role="alert"><p>{error}</p><a href="#/settings/integrations">检查 Jellyfin 设置</a><Button type="button" className="text-button" onClick={() => setRefreshKey((value) => value + 1)}>重试</Button></div> : libraries.length === 0 ? <div className="jellyfin-library-state"><h2>没有可浏览的媒体库</h2><p>请确认 Jellyfin 已连接，并且当前用户有权访问媒体库。</p><a href="#/settings/integrations">检查 Jellyfin 设置</a></div> : <>
-      <nav className="jellyfin-library-collections" aria-label="选择 Jellyfin 媒体库">
-        {libraries.map((library) => <button type="button" className="text-button" key={library.id} aria-current={selectedLibrary === library.id ? "page" : undefined} onClick={() => chooseLibrary(library.id)}><AppIcon name="server" size={16} />{library.name}</button>)}
+    {librariesLoading ? <div className="jellyfin-library-state" role="status" aria-busy="true">正在读取媒体库…</div> : error && !currentLibrary ? <div className="jellyfin-library-state" role="alert"><p>{error}</p><a href="#/settings/integrations">检查媒体服务器设置</a><Button type="button" className="text-button" onClick={() => setRefreshKey((value) => value + 1)}>重试</Button></div> : libraries.length === 0 ? <div className="jellyfin-library-state"><h2>没有可浏览的媒体库</h2><p>请确认媒体服务器已连接，并且当前用户有权访问媒体库。</p><a href="#/settings/integrations">检查媒体服务器设置</a></div> : <>
+      <nav className="jellyfin-library-collections" aria-label="选择媒体库">
+        {libraries.map((library) => <button type="button" className="text-button" key={library.id} aria-current={selectedLibrary === library.id ? "page" : undefined} onClick={() => chooseLibrary(library.id)}><AppIcon name="server" size={16} />{[library.server_name, library.name].filter(Boolean).join(" · ")}</button>)}
       </nav>
 
       <div className="jellyfin-library-tools">
@@ -101,7 +101,7 @@ export default function JellyfinLibraryPage({ onOpenWork }: { onOpenWork: (conte
               <h2 title={item.name}>{item.url ? <a className="jellyfin-library-title-link" href={item.url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">{item.name}</a> : item.name}</h2>
               <span>{[item.production_year, item.type === "Series" ? "剧集" : "电影"].filter(Boolean).join(" · ")}</span>
               <button className="jellyfin-workbench-link" type="button" onClick={() => onOpenWork({ source: "jellyfin", sourceId: item.id, title: item.name, identity: identityFromFilename(item.name) || undefined })}><AppIcon name="wrench" size={15} />在 AVDA 中处理</button>
-              {!item.url && <span className="jellyfin-library-link-unavailable">Jellyfin 跳转链接不可用</span>}
+              {!item.url && <span className="jellyfin-library-link-unavailable">媒体条目跳转链接不可用</span>}
             </div>
           </article>)}
         </div>

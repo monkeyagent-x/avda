@@ -91,7 +91,7 @@ func TestPartialFailureAndIdentityBlock(t *testing.T) {
 	s := Selection{Adapters: []AdapterSelection{{Adapter: "metatube"}, {Adapter: "r18dev"}}}
 	q := MetadataQuery{Number: "IPX-535"}
 	r, err := c.Lookup(context.Background(), q, s)
-	if err != nil || r.Metadata.Title != "primary" || !r.NeedsReview || len(r.Outcomes) != 2 {
+	if err != nil || r.Metadata.Title != "primary" || r.NeedsReview || len(r.Outcomes) != 2 || r.Outcomes[1].Error == nil || r.Outcomes[1].Error.Kind != Unavailable || len(r.Warnings) == 0 {
 		t.Fatalf("partial: %+v %v", r, err)
 	}
 	b := candidate("r18dev", "wrong")

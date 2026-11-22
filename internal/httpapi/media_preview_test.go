@@ -91,7 +91,7 @@ func TestMediaPreviewEndpointsAreScopedAndReadOnly(t *testing.T) {
 	var generated struct {
 		Content string `json:"content"`
 	}
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &generated) != nil || !strings.Contains(generated.Content, "<title>测试 &lt;标题&gt;</title>") {
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &generated) != nil || !strings.Contains(generated.Content, "<originaltitle>测试 &lt;标题&gt;</originaltitle>") {
 		t.Fatalf("generated NFO preview: %d %s", w.Code, w.Body.String())
 	}
 }

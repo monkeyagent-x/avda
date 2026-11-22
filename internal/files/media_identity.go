@@ -30,6 +30,10 @@ var (
 // ParseMediaIdentity separates a recognizable work number from common file
 // variants. It intentionally returns no number when the filename is ambiguous.
 func ParseMediaIdentity(filename string) MediaIdentity {
+	return parseMediaIdentity(filename, true)
+}
+
+func parseMediaIdentity(filename string, keepPartSuffix bool) MediaIdentity {
 	stem := strings.TrimSuffix(filepath.Base(filename), filepath.Ext(filename))
 	upper := strings.ToUpper(strings.TrimSpace(stem))
 	upper = strings.TrimPrefix(upper, "[")
@@ -45,7 +49,9 @@ func ParseMediaIdentity(filename string) MediaIdentity {
 				part = match[2]
 			}
 			variants = append(variants, "第 "+part+" 段")
-			knownSuffix = match[0] + knownSuffix
+			if keepPartSuffix {
+				knownSuffix = match[0] + knownSuffix
+			}
 			working = strings.TrimSpace(working[:len(working)-len(match[0])])
 			continue
 		}

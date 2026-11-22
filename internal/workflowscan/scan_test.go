@@ -210,12 +210,19 @@ func TestExtractJAVNumberLeavesAmbiguousNamesEmpty(t *testing.T) {
 		want string
 	}{
 		{name: "[abc-123] Movie.mkv", want: "ABC-123"},
+		{name: "STARS-435-LTX.strm", want: "STARS-435"},
+		{name: "EBOD-526-LTX.STRM", want: "EBOD-526"},
 		{name: "ABP-123 and IPX-456.mp4", want: ""},
 		{name: "123-456.mp4", want: ""},
 		{name: "movie.mp4", want: ""},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			if test.want != "" {
+				if got := ExtractJAVNumberFromPath(filepath.Join("work", test.name)); got != test.want {
+					t.Fatalf("ExtractJAVNumberFromPath(%q) = %q, want %q", test.name, got, test.want)
+				}
+			}
 			if got := extractJAVNumber(test.name); got != test.want {
 				t.Fatalf("extractJAVNumber(%q) = %q, want %q", test.name, got, test.want)
 			}

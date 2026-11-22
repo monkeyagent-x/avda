@@ -21,10 +21,11 @@ var validProviderID = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 // Config contains provider selection and the common connection fields passed
 // to provider factories. Secrets are held only by the server runtime.
 type Config struct {
-	Provider string
-	URL      string
-	APIKey   string
-	UserID   string
+	Provider    string
+	URL         string
+	APIKey      string
+	UserID      string
+	PathMapping PathMapping
 }
 
 // Factory creates a provider adapter from normalized media server settings.
@@ -105,10 +106,11 @@ func (r *Registry) Providers() []string {
 // replaced from the provider registry. Active calls finish before an adapter
 // is closed or replaced.
 type Runtime struct {
-	mu       sync.RWMutex
-	registry *Registry
-	adapter  Adapter
-	closed   bool
+	mu          sync.RWMutex
+	registry    *Registry
+	adapter     Adapter
+	pathMapping PathMapping
+	closed      bool
 }
 
 var _ Adapter = (*Runtime)(nil)
@@ -117,16 +119,22 @@ func NewRuntime(registry *Registry, config Config) (*Runtime, error) {
 	if registry == nil {
 		return nil, ErrProviderUnavailable
 	}
+	if !config.PathMapping.Valid() {
+		return nil, ErrInvalidPathMapping
+	}
 	adapter, err := registry.Create(config)
 	if err != nil {
 		return nil, err
 	}
-	return &Runtime{registry: registry, adapter: adapter}, nil
+	return &Runtime{registry: registry, adapter: adapter, pathMapping: config.PathMapping.Normalize()}, nil
 }
 
 func (r *Runtime) Configure(config Config) error {
 	if r == nil || r.registry == nil {
 		return ErrProviderUnavailable
+	}
+	if !config.PathMapping.Valid() {
+		return ErrInvalidPathMapping
 	}
 	next, err := r.registry.Create(config)
 	if err != nil {
@@ -140,6 +148,7 @@ func (r *Runtime) Configure(config Config) error {
 	}
 	previous := r.adapter
 	r.adapter = next
+	r.pathMapping = config.PathMapping.Normalize()
 	r.mu.Unlock()
 	closeAdapter(previous)
 	return nil
@@ -240,22 +249,46 @@ func (r *Runtime) WebItemURL(ctx context.Context, itemID string) (string, error)
 
 func (r *Runtime) ItemPath(ctx context.Context, itemID string) (string, error) {
 	var result string
-	err := r.with(func(adapter Adapter) error { var err error; result, err = adapter.ItemPath(ctx, itemID); return err })
+	err := r.with(func(adapter Adapter) error {
+		mediaPath, err := adapter.ItemPath(ctx, itemID)
+		if err == nil {
+			result = r.pathMapping.mediaServerToLocal(mediaPath)
+		}
+		return err
+	})
 	return result, err
 }
 
 func (r *Runtime) NotifyPathUpdated(ctx context.Context, mediaPath string, change ChangeType) error {
-	return r.with(func(adapter Adapter) error { return adapter.NotifyPathUpdated(ctx, mediaPath, change) })
+	return r.with(func(adapter Adapter) error {
+		return adapter.NotifyPathUpdated(ctx, r.pathMapping.localToMediaServer(mediaPath), change)
+	})
 }
 
 func (r *Runtime) FindByPath(ctx context.Context, mediaPath string) (*Item, error) {
 	var result *Item
 	err := r.with(func(adapter Adapter) error {
 		var err error
-		result, err = adapter.FindByPath(ctx, mediaPath)
+		result, err = adapter.FindByPath(ctx, r.pathMapping.localToMediaServer(mediaPath))
 		return err
 	})
 	return result, err
+}
+
+// RefreshPath runs an optional provider-specific scan of a media directory.
+// Providers without this capability rely on NotifyPathUpdated alone.
+func (r *Runtime) RefreshPath(ctx context.Context, directory string) (bool, error) {
+	started := false
+	err := r.with(func(adapter Adapter) error {
+		if refresher, ok := adapter.(interface {
+			RefreshPath(context.Context, string) error
+		}); ok {
+			started = true
+			return refresher.RefreshPath(ctx, r.pathMapping.localToMediaServer(directory))
+		}
+		return nil
+	})
+	return started, err
 }
 
 func (r *Runtime) Close() {

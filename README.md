@@ -48,6 +48,24 @@ Go 程序启动时读取环境变量作为首次初始化配置，不自动加�
 
 统一搜索通过独立页面或 `POST /api/v1/search` 使用，输入 `{ "query": "番号或标题", "sources": ["javdb", "jellyfin", "notion"] }`。来源可单独勾选；查询并行发起并逐来源返回结果、状态、耗时、最后读取时间和错误，不写入操作账本。JavDB 沿用已登录 Cookie 或专用浏览器会话，只返回清理后的候选、详情链接和受信任域名封面；Jellyfin 只返回媒体名、类型、年份和文件名，不返回媒体库绝对路径；Notion 结果可直接打开对应页面。本地目录是可选来源，只搜索设置页配置的导入目录和媒体库目录，结果只返回根内相对路径；每次最多扫描 50,000 个目录项并返回 25 条视频结果。默认搜索不勾选本地目录。
 
+### STRM 与 Emby
+
+- AVDA 可以扫描、搜索、索引和整理只有 `.strm` 的作品目录。需要同时处理同目录字幕和配套文件时，在「设置 → 媒体与规则」启用配套文件关联。整理保留 STRM 的原始字节。同一目录里同名的 `.strm` 和实体视频会阻止整理，处理前需确认保留哪一个主媒体文件。
+- 把 P115StrmHelper 生成的新增 STRM 放到 AVDA 导入目录，例如 `/mnt/data/avda-import/adult`，再整理到 Emby 读取的 `/mnt/data/media-index/adult`。两个根目录必须独立。Emby 媒体库使用本地 NFO 和图片，关闭在线刮削器。已在正式库里的 STRM 可直接搜索和浏览。
+- 在「设置 → 服务与账号 → 媒体服务器」可添加多台 Jellyfin 或 Emby，并分别填写显示名称、地址、API Key 和路径映射。升级时会保留旧连接及其凭据。停用实例会立即将其移出媒体库浏览、搜索、连接检查和入库刷新，重新启用可继续使用已保存的配置。
+- 跨容器挂载时，填写同一目录在 AVDA 和媒体服务器中的绝对路径，例如 `/mnt/data/media-index/adult` 和 `/media/adult`。已配置映射的实例只接收其 AVDA 路径前缀内文件的刷新。两端路径相同时可留空，使用原始路径刷新。
+- 在文件整理提交之后添加「刷新媒体服务器」步骤。AVDA 向每台适用的已启用实例通知文件路径并分别核对入库。Emby 尚未索引该文件时，AVDA 会刷新已知的作品目录或所属媒体库，并等待索引结果。
+- 云端局部补录由 MoviePilot 的 P115StrmHelper 执行。使用已配置的插件鉴权向 `POST /api/v1/plugin/P115StrmHelper/api_strm_sync_create_by_path` 提交单个作品目录。`local_path` 是 MoviePilot 容器内的路径，应与 AVDA 导入目录指向同一个挂载。115 归档、索引生成与播放跳转都由外部服务处理。[P115StrmHelper 请求结构](https://github.com/DDSRem-Dev/MoviePilot-Plugins/blob/main/plugins.v2/p115strmhelper/schemas/strm_api.py)
+
+```json
+{
+  "data": [{"pan_media_path": "/PORN/演员名/ABP-123", "local_path": "/mnt/data/avda-import/adult/ABP-123"}],
+  "scrape_metadata": false,
+  "media_server_refresh": false,
+  "auto_download_mediainfo": false
+}
+```
+
 “下载进度”页可配置最多 16 个 aria2 JSON-RPC 实例，分别显示连接状态、活动/等待/已停止任务、文件名、进度、速度和基于当前速度估算的剩余时间。AVDA 以只读批量 RPC 获取 `getGlobalStat`、`tellActive`、`tellWaiting`、`tellStopped`；页面每 10 秒刷新，也可手动刷新。实例 URL 不接受用户信息、query 或非标准路径，HTTP 重定向会被拒绝；RPC Token 不回传，只在服务端用 AES-256-GCM 加密保存。保存 Token 必须使用 HTTPS，或在运行 AVDA 的服务器本机通过 localhost 访问。无 Token 的实例不要求密钥文件；Token 加密密钥会在首次启动时自动创建；也可用 `AVDA_ARIA2_KEY_FILE` 指定自管密钥。Docker 部署可叠加 `deploy/compose.aria2.yaml`，将宿主机密钥路径写入 `AVDA_ARIA2_KEY_HOST`。例如：
 
 ```sh

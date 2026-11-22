@@ -267,7 +267,7 @@ func validSidecarReference(root, sidecarPath, videoPath string) bool {
 		return false
 	}
 	switch strings.ToLower(path.Ext(videoPath)) {
-	case ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".m4v", ".ts":
+	case ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".m4v", ".ts", ".strm":
 		return true
 	default:
 		return false

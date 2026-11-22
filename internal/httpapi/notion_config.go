@@ -54,13 +54,13 @@ func (s *server) notionConfig(w http.ResponseWriter, r *http.Request) {
 		problem(w, err)
 		return
 	}
-	if err = s.applyIntegrationConfig(previous, current); err != nil {
+	if err = s.applyIntegrationConfig(previous, current, false); err != nil {
 		fail(w, http.StatusServiceUnavailable, "integration_hot_reload_failed", "Notion 设置未保存：当前运行中的连接无法切换，请检查服务状态后重试。")
 		return
 	}
 	preference := current.Notion.DataSourceID
 	if err = s.store.SaveIntegrationSettings("integration_settings", blob, notionDataSourcePreference, &preference, settings); err != nil {
-		_ = s.applyIntegrationConfig(current, previous)
+		_ = s.applyIntegrationConfig(current, previous, false)
 		problem(w, err)
 		return
 	}

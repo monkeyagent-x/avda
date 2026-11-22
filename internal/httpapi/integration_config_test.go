@@ -3,8 +3,10 @@ package httpapi
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,6 +15,7 @@ import (
 	"avda/internal/integrations/javlibrary"
 	"avda/internal/integrations/jellyfin"
 	"avda/internal/integrations/notion"
+	"avda/internal/integrations/mediaserver"
 	"avda/internal/metadatapi"
 	"avda/internal/store"
 )
@@ -191,5 +194,239 @@ func TestIntegrationUpstreamsAreDiscoveredFromConfiguredServices(t *testing.T) {
 	}
 	if strings.Join(got["metatube"].Items, ",") != "DMM,JAV321" || strings.Join(got["r18dev"].Items, ",") != "r18.dev" {
 		t.Fatalf("unexpected upstream inventory: %+v", got)
+	}
+}
+
+type fakeFleetAdapter struct {
+	*jellyfin.Manager
+	configured []mediaserver.InstanceConfig
+	failConfig bool
+}
+
+func (f *fakeFleetAdapter) ConfigureInstances(instances []mediaserver.InstanceConfig) error {
+	if f.failConfig {
+		return errors.New("fleet configure error")
+	}
+	f.configured = slices.Clone(instances)
+	return nil
+}
+
+func (f *fakeFleetAdapter) Providers() []string {
+	return []string{"jellyfin", "emby"}
+}
+
+func TestMediaServersViewAndUpsertAPI(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "db.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	key := bytes.Repeat([]byte{0x77}, 32)
+	jfMgr, err := jellyfin.NewManager(jellyfin.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer jfMgr.Close()
+	fleet := &fakeFleetAdapter{Manager: jfMgr}
+
+	h := New(st, Options{
+		JavDBEncryptionKey:                    key,
+		IntegrationConfigPersistenceAvailable: true,
+		MediaServer:                           fleet,
+	})
+
+	// 1. Initial GET returns empty list and available providers
+	getRec := httptest.NewRecorder()
+	h.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, "/api/v1/integrations/config", nil))
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET status=%d: %s", getRec.Code, getRec.Body.String())
+	}
+	var view integrationConfigView
+	if err := json.Unmarshal(getRec.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if len(view.MediaServers) != 0 {
+		t.Fatalf("expected 0 media servers initially, got %d", len(view.MediaServers))
+	}
+	if !slices.Equal(view.MediaServer.AvailableProviders, []string{"jellyfin", "emby"}) {
+		t.Fatalf("unexpected available providers: %+v", view.MediaServer.AvailableProviders)
+	}
+
+	// 2. Add first instance with missing ID (server generates ms_...)
+	addBody := `{"media_servers":[{"name":"Primary JF","enabled":true,"provider":"jellyfin","url":"http://127.0.0.1:8096","api_key":"secret-jf-key-1","user_id":"jf-u1"}]}`
+	putRec := httptest.NewRecorder()
+	h.ServeHTTP(putRec, httptest.NewRequest(http.MethodPut, "/api/v1/integrations/config", strings.NewReader(addBody)))
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("PUT add status=%d: %s", putRec.Code, putRec.Body.String())
+	}
+	if strings.Contains(putRec.Body.String(), "secret-jf-key-1") {
+		t.Fatalf("secret appeared in response: %s", putRec.Body.String())
+	}
+
+	var putResp struct {
+		Config integrationConfigView `json:"config"`
+	}
+	if err := json.Unmarshal(putRec.Body.Bytes(), &putResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(putResp.Config.MediaServers) != 1 {
+		t.Fatalf("expected 1 media server, got %d", len(putResp.Config.MediaServers))
+	}
+	inst1 := putResp.Config.MediaServers[0]
+	if !strings.HasPrefix(inst1.ID, "ms_") || inst1.Name != "Primary JF" || !inst1.Enabled || !inst1.APIKeySet {
+		t.Fatalf("unexpected inst1 in response: %+v", inst1)
+	}
+	if len(fleet.configured) != 1 || fleet.configured[0].Connection.APIKey != "secret-jf-key-1" {
+		t.Fatalf("fleet not reloaded with secret: %+v", fleet.configured)
+	}
+
+	// 3. Add second instance (Emby) with path mapping and update first instance (disable, omit api_key to preserve secret)
+	updateBody := `{"media_servers":[
+		{"id":"` + inst1.ID + `","name":"Primary JF (Disabled)","enabled":false,"provider":"jellyfin","url":"http://127.0.0.1:8096","user_id":"jf-u1"},
+		{"name":"Secondary Emby","enabled":true,"provider":"emby","url":"http://127.0.0.1:8097","api_key":"secret-emby-key-2","user_id":"emby-u2","path_mapping":{"media_server_prefix":"/mnt/remote","local_prefix":"/mnt/local"}}
+	]}`
+	putRec2 := httptest.NewRecorder()
+	h.ServeHTTP(putRec2, httptest.NewRequest(http.MethodPut, "/api/v1/integrations/config", strings.NewReader(updateBody)))
+	if putRec2.Code != http.StatusOK {
+		t.Fatalf("PUT update status=%d: %s", putRec2.Code, putRec2.Body.String())
+	}
+	if strings.Contains(putRec2.Body.String(), "secret-emby-key-2") {
+		t.Fatalf("secret appeared in response: %s", putRec2.Body.String())
+	}
+
+	if err := json.Unmarshal(putRec2.Body.Bytes(), &putResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(putResp.Config.MediaServers) != 2 {
+		t.Fatalf("expected 2 media servers, got %d", len(putResp.Config.MediaServers))
+	}
+	got1 := putResp.Config.MediaServers[0]
+	got2 := putResp.Config.MediaServers[1]
+	if got1.ID != inst1.ID || got1.Enabled || !got1.APIKeySet || got1.Name != "Primary JF (Disabled)" {
+		t.Fatalf("inst1 state not preserved correctly: %+v", got1)
+	}
+	if !strings.HasPrefix(got2.ID, "ms_") || !got2.Enabled || !got2.APIKeySet || got2.Provider != "emby" {
+		t.Fatalf("inst2 not configured correctly: %+v", got2)
+	}
+	if got2.PathMapping.MediaServerPrefix != "/mnt/remote" || got2.PathMapping.LocalPrefix != "/mnt/local" {
+		t.Fatalf("inst2 path mapping not preserved: %+v", got2.PathMapping)
+	}
+
+	// Verify credentials preserved in fleet hot-reload
+	if len(fleet.configured) != 2 {
+		t.Fatalf("fleet expected 2 instances, got %d", len(fleet.configured))
+	}
+	if fleet.configured[0].Connection.APIKey != "secret-jf-key-1" {
+		t.Fatalf("inst1 secret was not preserved: %q", fleet.configured[0].Connection.APIKey)
+	}
+	if fleet.configured[1].Connection.APIKey != "secret-emby-key-2" {
+		t.Fatalf("inst2 secret was not set: %q", fleet.configured[1].Connection.APIKey)
+	}
+
+	// 4. Update inst1 provider to emby without providing new key: credential must NOT copy across providers
+	switchProviderBody := `{"media_servers":[{"id":"` + inst1.ID + `","name":"Switched to Emby","enabled":true,"provider":"emby","url":"http://127.0.0.1:8099"}]}`
+	putRec3 := httptest.NewRecorder()
+	h.ServeHTTP(putRec3, httptest.NewRequest(http.MethodPut, "/api/v1/integrations/config", strings.NewReader(switchProviderBody)))
+	if putRec3.Code != http.StatusOK {
+		t.Fatalf("PUT switch provider status=%d: %s", putRec3.Code, putRec3.Body.String())
+	}
+	if err := json.Unmarshal(putRec3.Body.Bytes(), &putResp); err != nil {
+		t.Fatal(err)
+	}
+	switched := putResp.Config.MediaServers[0]
+	if switched.APIKeySet {
+		t.Fatalf("expected api_key_set=false after switching provider without key: %+v", switched)
+	}
+	if fleet.configured[0].Connection.APIKey != "" {
+		t.Fatalf("credential copied across providers: %q", fleet.configured[0].Connection.APIKey)
+	}
+	// Ensure inst2 was preserved (upsert preserving omitted instances)
+	if len(putResp.Config.MediaServers) != 2 || putResp.Config.MediaServers[1].ID != got2.ID {
+		t.Fatalf("omitted instance was not preserved: %+v", putResp.Config.MediaServers)
+	}
+
+	// 5. Nonexistent ID must be rejected
+	nonexistentBody := `{"media_servers":[{"id":"ms_nonexistent_12345","name":"Nonexistent","enabled":true,"provider":"jellyfin"}]}`
+	nonexistentRec := httptest.NewRecorder()
+	h.ServeHTTP(nonexistentRec, httptest.NewRequest(http.MethodPut, "/api/v1/integrations/config", strings.NewReader(nonexistentBody)))
+	if nonexistentRec.Code != http.StatusBadRequest || !strings.Contains(nonexistentRec.Body.String(), "invalid_media_server_id") {
+		t.Fatalf("expected 400 invalid_media_server_id, got %d: %s", nonexistentRec.Code, nonexistentRec.Body.String())
+	}
+
+	// 6. Empty name must be rejected
+	emptyNameBody := `{"media_servers":[{"name":"  ","enabled":true,"provider":"jellyfin"}]}`
+	emptyNameRec := httptest.NewRecorder()
+	h.ServeHTTP(emptyNameRec, httptest.NewRequest(http.MethodPut, "/api/v1/integrations/config", strings.NewReader(emptyNameBody)))
+	if emptyNameRec.Code != http.StatusBadRequest || !strings.Contains(emptyNameRec.Body.String(), "invalid_media_server_name") {
+		t.Fatalf("expected 400 invalid_media_server_name, got %d: %s", emptyNameRec.Code, emptyNameRec.Body.String())
+	}
+
+	// 7. Empty media_servers array is a no-op
+	emptyArrRec := httptest.NewRecorder()
+	h.ServeHTTP(emptyArrRec, httptest.NewRequest(http.MethodPut, "/api/v1/integrations/config", strings.NewReader(`{"media_servers":[]}`)))
+	if emptyArrRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for empty media_servers no-op, got %d: %s", emptyArrRec.Code, emptyArrRec.Body.String())
+	}
+	if err := json.Unmarshal(emptyArrRec.Body.Bytes(), &putResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(putResp.Config.MediaServers) != 2 {
+		t.Fatalf("expected 2 media servers preserved after no-op, got %d", len(putResp.Config.MediaServers))
+	}
+}
+
+func TestMediaServersHotReloadFailureRollback(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "db.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	key := bytes.Repeat([]byte{0x88}, 32)
+	jfMgr, err := jellyfin.NewManager(jellyfin.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer jfMgr.Close()
+	fleet := &fakeFleetAdapter{Manager: jfMgr}
+
+	h := New(st, Options{
+		JavDBEncryptionKey:                    key,
+		IntegrationConfigPersistenceAvailable: true,
+		MediaServer:                           fleet,
+	})
+
+	// Successfully add one instance
+	body := `{"media_servers":[{"name":"Initial JF","enabled":true,"provider":"jellyfin","url":"http://127.0.0.1:8096","api_key":"initial-key"}]}`
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/v1/integrations/config", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d: %s", rec.Code, rec.Body.String())
+	}
+	if len(fleet.configured) != 1 {
+		t.Fatalf("expected 1 configured instance, got %d", len(fleet.configured))
+	}
+
+	// Now make fleet configuration fail
+	fleet.failConfig = true
+	failBody := `{"media_servers":[{"name":"New Failing JF","enabled":true,"provider":"jellyfin","url":"http://127.0.0.1:8099","api_key":"fail-key"}]}`
+	failRec := httptest.NewRecorder()
+	h.ServeHTTP(failRec, httptest.NewRequest(http.MethodPut, "/api/v1/integrations/config", strings.NewReader(failBody)))
+	if failRec.Code != http.StatusServiceUnavailable || !strings.Contains(failRec.Body.String(), "integration_hot_reload_failed") {
+		t.Fatalf("expected 503 integration_hot_reload_failed, got %d: %s", failRec.Code, failRec.Body.String())
+	}
+
+	// Ensure store still has previous configuration and not the failed one
+	blob, err := st.LoadIntegrationCredential("integration_settings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := integrationconfig.Decrypt(blob, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.MediaServers) != 1 || saved.MediaServers[0].Name != "Initial JF" {
+		t.Fatalf("expected saved configuration to remain unchanged, got: %+v", saved.MediaServers)
 	}
 }

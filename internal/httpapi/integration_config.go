@@ -2,13 +2,19 @@ package httpapi
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"avda/internal/adapters"
 	"avda/internal/integrationconfig"
+	"avda/internal/integrations/emby"
 	"avda/internal/integrations/jellyfin"
 	"avda/internal/integrations/mediaserver"
 	"avda/internal/integrations/notion"
@@ -28,12 +34,14 @@ type integrationConfigView struct {
 		APIKeySet bool   `json:"api_key_set"`
 	} `json:"jellyfin"`
 	MediaServer struct {
-		Provider           string   `json:"provider"`
-		AvailableProviders []string `json:"available_providers"`
-		URL                string   `json:"url"`
-		UserID             string   `json:"user_id"`
-		APIKeySet          bool     `json:"api_key_set"`
+		Provider           string                  `json:"provider"`
+		AvailableProviders []string                `json:"available_providers"`
+		URL                string                  `json:"url"`
+		UserID             string                  `json:"user_id"`
+		APIKeySet          bool                    `json:"api_key_set"`
+		PathMapping        mediaserver.PathMapping `json:"path_mapping"`
 	} `json:"media_server"`
+	MediaServers []mediaServerInstanceView `json:"media_servers"`
 	MetaTube struct {
 		URL      string `json:"url"`
 		TokenSet bool   `json:"token_set"`
@@ -42,6 +50,52 @@ type integrationConfigView struct {
 		CookieSet bool `json:"cookie_set"`
 	} `json:"javlibrary"`
 	CanSave bool `json:"can_save"`
+}
+
+type mediaServerInstanceView struct {
+	ID          string                  `json:"id"`
+	Name        string                  `json:"name"`
+	Enabled     bool                    `json:"enabled"`
+	Provider    string                  `json:"provider"`
+	URL         string                  `json:"url"`
+	UserID      string                  `json:"user_id"`
+	APIKeySet   bool                    `json:"api_key_set"`
+	PathMapping mediaserver.PathMapping `json:"path_mapping"`
+}
+
+type mediaServerConfigInput struct {
+	Provider    string                   `json:"provider"`
+	URL         string                   `json:"url"`
+	APIKey      string                   `json:"api_key"`
+	APIKeySet   bool                     `json:"api_key_set"`
+	ClearAPIKey bool                     `json:"clear_api_key"`
+	UserID      string                   `json:"user_id"`
+	PathMapping *mediaserver.PathMapping `json:"path_mapping"`
+}
+
+type mediaServerInstanceInput struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Enabled bool   `json:"enabled"`
+	mediaServerConfigInput
+}
+
+func (input mediaServerConfigInput) apply(config integrationconfig.MediaServerConfig) integrationconfig.MediaServerConfig {
+	if provider := strings.ToLower(strings.TrimSpace(input.Provider)); provider != "" && provider != config.Provider {
+		config.Provider = provider
+		config.APIKey = ""
+	}
+	config.URL = strings.TrimSpace(input.URL)
+	config.UserID = strings.TrimSpace(input.UserID)
+	if input.PathMapping != nil {
+		config.PathMapping = *input.PathMapping
+	}
+	if input.ClearAPIKey {
+		config.APIKey = ""
+	} else if key := strings.TrimSpace(input.APIKey); key != "" {
+		config.APIKey = key
+	}
+	return config
 }
 
 func (s *server) integrationConfig(w http.ResponseWriter, r *http.Request) {
@@ -57,7 +111,7 @@ func (s *server) integrationConfig(w http.ResponseWriter, r *http.Request) {
 	defer s.integrationWriteMu.Unlock()
 	var req struct {
 		CanSave bool `json:"can_save"`
-		Notion  struct {
+		Notion  *struct {
 			Token        string `json:"token"`
 			TokenSet     bool   `json:"token_set"`
 			ClearToken   bool   `json:"clear_token"`
@@ -71,20 +125,15 @@ func (s *server) integrationConfig(w http.ResponseWriter, r *http.Request) {
 			ClearAPIKey bool   `json:"clear_api_key"`
 			UserID      string `json:"user_id"`
 		} `json:"jellyfin"`
-		MediaServer *struct {
-			Provider    string `json:"provider"`
-			URL         string `json:"url"`
-			APIKey      string `json:"api_key"`
-			ClearAPIKey bool   `json:"clear_api_key"`
-			UserID      string `json:"user_id"`
-		} `json:"media_server"`
-		MetaTube struct {
+		MediaServer  *mediaServerConfigInput   `json:"media_server"`
+		MediaServers []mediaServerInstanceInput `json:"media_servers"`
+		MetaTube *struct {
 			URL        string `json:"url"`
 			TokenSet   bool   `json:"token_set"`
 			Token      string `json:"token"`
 			ClearToken bool   `json:"clear_token"`
 		} `json:"metatube"`
-		JavLibrary struct {
+		JavLibrary *struct {
 			Cookie      string `json:"cookie"`
 			ClearCookie bool   `json:"clear_cookie"`
 		} `json:"javlibrary"`
@@ -96,78 +145,75 @@ func (s *server) integrationConfig(w http.ResponseWriter, r *http.Request) {
 	previousConfig := integrationconfig.Normalize(s.opts.IntegrationConfig)
 	c := previousConfig
 	s.integrationConfigMu.RUnlock()
-	if dataSourceID, preferenceErr := s.store.IntegrationPreference("notion_data_source_id"); preferenceErr == nil {
-		previousConfig.Notion.DataSourceID = dataSourceID
-		c.Notion.DataSourceID = dataSourceID
-	}
-	if strings.TrimSpace(req.Notion.DataSourceID) != "" || req.Notion.ClearToken {
-		c.Notion.DataSourceID = strings.TrimSpace(req.Notion.DataSourceID)
-	}
-	c.Notion.APIVersion = strings.TrimSpace(req.Notion.APIVersion)
-	if req.Notion.ClearToken {
-		c.Notion.Token = ""
-	} else if strings.TrimSpace(req.Notion.Token) != "" {
-		c.Notion.Token = strings.TrimSpace(req.Notion.Token)
-	}
-	if req.MediaServer != nil {
-		mediaServer := c.MediaServer
-		if strings.TrimSpace(req.MediaServer.Provider) != "" {
-			mediaServer.Provider = strings.TrimSpace(req.MediaServer.Provider)
+	var preference *string
+	if req.Notion != nil {
+		if dataSourceID, err := s.store.IntegrationPreference(notionDataSourcePreference); err == nil {
+			previousConfig.Notion.DataSourceID = dataSourceID
+			c.Notion.DataSourceID = dataSourceID
 		}
-		mediaServer.URL = strings.TrimSpace(req.MediaServer.URL)
-		mediaServer.UserID = strings.TrimSpace(req.MediaServer.UserID)
-		if req.MediaServer.ClearAPIKey {
-			mediaServer.APIKey = ""
-		} else if strings.TrimSpace(req.MediaServer.APIKey) != "" {
-			mediaServer.APIKey = strings.TrimSpace(req.MediaServer.APIKey)
+		if strings.TrimSpace(req.Notion.DataSourceID) != "" || req.Notion.ClearToken {
+			c.Notion.DataSourceID = strings.TrimSpace(req.Notion.DataSourceID)
 		}
-		c.MediaServer = mediaServer
+		c.Notion.APIVersion = strings.TrimSpace(req.Notion.APIVersion)
+		if req.Notion.ClearToken {
+			c.Notion.Token = ""
+		} else if token := strings.TrimSpace(req.Notion.Token); token != "" {
+			c.Notion.Token = token
+		}
+		preference = &c.Notion.DataSourceID
+	}
+	if req.MediaServers != nil {
+		if len(req.MediaServers) == 0 && req.Notion == nil && req.MetaTube == nil && req.JavLibrary == nil {
+			s.writeIntegrationConfigUpdate(w, false)
+			return
+		}
+		if len(req.MediaServers) != 0 {
+			instances, ok := updateMediaServers(w, c.MediaServers, req.MediaServers)
+			if !ok {
+				return
+			}
+			c.MediaServers = instances
+		}
+	} else if req.MediaServer != nil {
+		updateLegacyMediaServer(&c, req.MediaServer.apply(c.MediaServer))
 	} else if req.Jellyfin != nil {
-		c.MediaServer = integrationconfig.MediaServerConfig{
-			Provider: integrationconfig.ProviderJellyfin,
-			URL:      strings.TrimSpace(req.Jellyfin.URL), UserID: strings.TrimSpace(req.Jellyfin.UserID),
-			APIKey: c.Jellyfin.APIKey,
+		previous := integrationconfig.MediaServerConfig{Provider: integrationconfig.ProviderJellyfin}
+		if c.MediaServer.Provider == integrationconfig.ProviderJellyfin {
+			previous = c.MediaServer
 		}
-		if req.Jellyfin.ClearAPIKey {
-			c.MediaServer.APIKey = ""
-		} else if strings.TrimSpace(req.Jellyfin.APIKey) != "" {
-			c.MediaServer.APIKey = strings.TrimSpace(req.Jellyfin.APIKey)
+		input := mediaServerConfigInput{
+			URL: req.Jellyfin.URL, UserID: req.Jellyfin.UserID, APIKey: req.Jellyfin.APIKey, ClearAPIKey: req.Jellyfin.ClearAPIKey,
 		}
+		updateLegacyMediaServer(&c, input.apply(previous))
 	}
 	c = integrationconfig.Normalize(c)
-	c.MetaTube.URL = strings.TrimSpace(req.MetaTube.URL)
-	if req.MetaTube.ClearToken {
-		c.MetaTube.Token = ""
-	} else if strings.TrimSpace(req.MetaTube.Token) != "" {
-		c.MetaTube.Token = strings.TrimSpace(req.MetaTube.Token)
+	if req.MetaTube != nil {
+		c.MetaTube.URL = strings.TrimSpace(req.MetaTube.URL)
+		if req.MetaTube.ClearToken {
+			c.MetaTube.Token = ""
+		} else if token := strings.TrimSpace(req.MetaTube.Token); token != "" {
+			c.MetaTube.Token = token
+		}
 	}
-	if req.JavLibrary.ClearCookie {
-		c.JavLibrary.Cookie = ""
-	} else if strings.TrimSpace(req.JavLibrary.Cookie) != "" {
-		c.JavLibrary.Cookie = strings.TrimSpace(req.JavLibrary.Cookie)
+	if req.JavLibrary != nil {
+		if req.JavLibrary.ClearCookie {
+			c.JavLibrary.Cookie = ""
+		} else if cookie := strings.TrimSpace(req.JavLibrary.Cookie); cookie != "" {
+			c.JavLibrary.Cookie = cookie
+		}
+	}
+	for _, instance := range c.MediaServers {
+		if !instance.PathMapping.Valid() {
+			fail(w, http.StatusBadRequest, "invalid_media_server_path_mapping", "请同时填写两个绝对目录；使用相同挂载路径时可留空。")
+			return
+		}
 	}
 	if err := integrationconfig.Validate(c); err != nil {
 		fail(w, http.StatusBadRequest, "invalid_integration_config", "集成凭据格式无效或超出长度限制。")
 		return
 	}
-	if c.MediaServer.Provider == integrationconfig.ProviderJellyfin {
-		if _, err := jellyfin.New(jellyfin.Config{URL: c.MediaServer.URL, APIKey: c.MediaServer.APIKey, UserID: c.MediaServer.UserID}); err != nil {
-			fail(w, http.StatusBadRequest, "invalid_jellyfin_config", "Jellyfin 地址或用户 ID 格式无效。")
-			return
-		}
-	}
-	if providers, ok := s.mediaServer().(interface{ Providers() []string }); ok {
-		supported := false
-		for _, provider := range providers.Providers() {
-			if provider == c.MediaServer.Provider {
-				supported = true
-				break
-			}
-		}
-		if !supported {
-			fail(w, http.StatusBadRequest, "unsupported_media_server_provider", "当前版本尚未启用所选媒体服务器类型。")
-			return
-		}
+	if !s.validateMediaServerConnections(w, c.MediaServers) {
+		return
 	}
 	if _, err := notion.NewConfig(c.Notion.Token, c.Notion.DataSourceID, c.Notion.APIVersion); err != nil {
 		fail(w, http.StatusBadRequest, "invalid_notion_config", "Notion Token、data source ID 或 API 版本格式无效。")
@@ -187,23 +233,143 @@ func (s *server) integrationConfig(w http.ResponseWriter, r *http.Request) {
 		problem(w, settingsErr)
 		return
 	}
-	if err = s.applyIntegrationConfig(previousConfig, c); err != nil {
+	legacyMediaUpdate := req.MediaServers == nil
+	if err = s.applyIntegrationConfig(previousConfig, c, legacyMediaUpdate); err != nil {
 		fail(w, http.StatusServiceUnavailable, "integration_hot_reload_failed", "服务配置未保存：当前运行中的连接无法切换，请检查服务状态后重试。")
 		return
 	}
-	preference := c.Notion.DataSourceID
-	if err = s.store.SaveIntegrationSettings("integration_settings", blob, "notion_data_source_id", &preference, settings); err != nil {
-		_ = s.applyIntegrationConfig(c, previousConfig)
+	if err = s.store.SaveIntegrationSettings("integration_settings", blob, notionDataSourcePreference, preference, settings); err != nil {
+		_ = s.applyIntegrationConfig(c, previousConfig, legacyMediaUpdate)
 		problem(w, err)
 		return
 	}
 	s.integrationConfigMu.Lock()
 	s.opts.IntegrationConfig = c
 	s.integrationConfigMu.Unlock()
-	write(w, http.StatusOK, map[string]any{"config": s.integrationConfigView(), "applied_immediately": true, "javlibrary_applied_immediately": previousConfig.JavLibrary.Cookie != c.JavLibrary.Cookie})
+	s.writeIntegrationConfigUpdate(w, previousConfig.JavLibrary.Cookie != c.JavLibrary.Cookie)
 }
 
-func (s *server) applyIntegrationConfig(previous, current integrationconfig.Config) error {
+func (s *server) writeIntegrationConfigUpdate(w http.ResponseWriter, javlibraryChanged bool) {
+	write(w, http.StatusOK, map[string]any{"config": s.integrationConfigView(), "applied_immediately": true, "javlibrary_applied_immediately": javlibraryChanged})
+}
+
+func updateMediaServers(w http.ResponseWriter, existing []integrationconfig.MediaServerInstance, updates []mediaServerInstanceInput) ([]integrationconfig.MediaServerInstance, bool) {
+	if len(updates) > integrationconfig.MaxMediaServers {
+		fail(w, http.StatusBadRequest, "too_many_media_servers", "最多配置 16 个媒体服务器。")
+		return nil, false
+	}
+	instances := slices.Clone(existing)
+	positions := make(map[string]int, len(existing))
+	for index, instance := range existing {
+		positions[instance.ID] = index
+	}
+	updated := make(map[string]bool, len(updates))
+	for _, input := range updates {
+		id := strings.TrimSpace(input.ID)
+		name := strings.TrimSpace(input.Name)
+		if name == "" || utf8.RuneCountInString(name) > 64 || strings.ContainsFunc(name, unicode.IsControl) {
+			fail(w, http.StatusBadRequest, "invalid_media_server_name", "媒体服务器名称无效。")
+			return nil, false
+		}
+		if id == "" {
+			if len(instances) >= integrationconfig.MaxMediaServers {
+				fail(w, http.StatusBadRequest, "too_many_media_servers", "最多配置 16 个媒体服务器。")
+				return nil, false
+			}
+			var random [16]byte
+			if _, err := rand.Read(random[:]); err != nil {
+				fail(w, http.StatusInternalServerError, "media_server_id_failed", "无法生成媒体服务器 ID。")
+				return nil, false
+			}
+			id = "ms_" + hex.EncodeToString(random[:])
+			if _, exists := positions[id]; exists || updated[id] {
+				fail(w, http.StatusInternalServerError, "media_server_id_failed", "无法生成媒体服务器 ID。")
+				return nil, false
+			}
+			provider := strings.ToLower(strings.TrimSpace(input.Provider))
+			if provider == "" {
+				provider = integrationconfig.ProviderJellyfin
+			}
+			instanceConfig := input.apply(integrationconfig.MediaServerConfig{Provider: provider})
+			instances = append(instances, integrationconfig.MediaServerInstance{
+				ID:                id,
+				Name:              name,
+				Enabled:           input.Enabled,
+				MediaServerConfig: instanceConfig,
+			})
+			positions[id] = len(instances) - 1
+			updated[id] = true
+			continue
+		}
+		if !integrationconfig.ValidMediaServerInstanceID(id) {
+			fail(w, http.StatusBadRequest, "invalid_media_server_id", "媒体服务器 ID 无效。")
+			return nil, false
+		}
+		index, exists := positions[id]
+		if !exists {
+			fail(w, http.StatusBadRequest, "invalid_media_server_id", "媒体服务器 ID 不存在。")
+			return nil, false
+		}
+		if updated[id] {
+			fail(w, http.StatusBadRequest, "duplicate_media_server_id", "媒体服务器 ID 重复。")
+			return nil, false
+		}
+		updated[id] = true
+		instance := &instances[index]
+		instance.Name = name
+		instance.Enabled = input.Enabled
+		instance.MediaServerConfig = input.apply(instance.MediaServerConfig)
+	}
+	return instances, true
+}
+
+func updateLegacyMediaServer(c *integrationconfig.Config, config integrationconfig.MediaServerConfig) {
+	if c.MediaServer == config {
+		return
+	}
+	c.MediaServers = slices.Clone(c.MediaServers)
+	for i := range c.MediaServers {
+		if c.MediaServers[i].ID == mediaserver.DefaultInstanceID {
+			c.MediaServers[i].MediaServerConfig = config
+			return
+		}
+	}
+	c.MediaServers = append(c.MediaServers, integrationconfig.MediaServerInstance{
+		ID:                mediaserver.DefaultInstanceID,
+		Name:              config.Provider,
+		Enabled:           true,
+		MediaServerConfig: config,
+	})
+}
+
+func (s *server) validateMediaServerConnections(w http.ResponseWriter, instances []integrationconfig.MediaServerInstance) bool {
+	registry, ok := s.mediaServer().(interface{ Providers() []string })
+	var providers []string
+	if ok {
+		providers = registry.Providers()
+	}
+	for _, instance := range instances {
+		switch instance.Provider {
+		case integrationconfig.ProviderJellyfin:
+			if _, err := jellyfin.New(jellyfin.Config{URL: instance.URL, APIKey: instance.APIKey, UserID: instance.UserID}); err != nil {
+				fail(w, http.StatusBadRequest, "invalid_jellyfin_config", "Jellyfin 地址或用户 ID 格式无效。")
+				return false
+			}
+		case integrationconfig.ProviderEmby:
+			if _, err := emby.New(emby.Config{URL: instance.URL, APIKey: instance.APIKey, UserID: instance.UserID}); err != nil {
+				fail(w, http.StatusBadRequest, "invalid_emby_config", "Emby 地址或用户 ID 格式无效。")
+				return false
+			}
+		}
+		if ok && !slices.Contains(providers, instance.Provider) {
+			fail(w, http.StatusBadRequest, "unsupported_media_server_provider", "当前版本尚未启用所选媒体服务器类型。")
+			return false
+		}
+	}
+	return true
+}
+
+func (s *server) applyIntegrationConfig(previous, current integrationconfig.Config, legacyMediaUpdate bool) error {
 	previous, current = integrationconfig.Normalize(previous), integrationconfig.Normalize(current)
 	var rollback []func()
 	applyFailed := func(message string) error {
@@ -232,33 +398,48 @@ func (s *server) applyIntegrationConfig(previous, current integrationconfig.Conf
 			return applyFailed("Notion runtime does not support configuration updates")
 		}
 	}
-	mediaServerChanged := previous.MediaServer != current.MediaServer
-	if mediaServerChanged {
-		configure := func(config mediaserver.Config) error { return nil }
-		configured := false
-		if s.opts.ConfigureMediaServer != nil {
-			configure = s.opts.ConfigureMediaServer.Configure
-			configured = true
-		} else {
-			if runtime, ok := s.opts.Jellyfin.(interface{ Configure(jellyfin.Config) error }); ok {
-				if current.MediaServer.Provider != integrationconfig.ProviderJellyfin {
-					return applyFailed("configured media server provider is not available")
-				}
-				configure = func(config mediaserver.Config) error {
-					return runtime.Configure(jellyfin.Config{URL: config.URL, APIKey: config.APIKey, UserID: config.UserID})
-				}
-				configured = true
+	mediaServersChanged := !slices.Equal(previous.MediaServers, current.MediaServers) || previous.MediaServer != current.MediaServer
+	if mediaServersChanged {
+		mediaAdapter := s.opts.MediaServer
+		if mediaAdapter == nil {
+			mediaAdapter = s.opts.Jellyfin
+		}
+		if runtime, ok := mediaAdapter.(interface{ ConfigureInstances([]mediaserver.InstanceConfig) error }); ok {
+			if err := runtime.ConfigureInstances(current.MediaServerInstances()); err != nil {
+				return applyFailed("media server configuration could not be applied")
 			}
+			rollback = append(rollback, func() {
+				_ = runtime.ConfigureInstances(previous.MediaServerInstances())
+			})
+		} else if legacyMediaUpdate {
+			configure := func(config mediaserver.Config) error { return nil }
+			configured := false
+			if s.opts.ConfigureMediaServer != nil {
+				configure = s.opts.ConfigureMediaServer.Configure
+				configured = true
+			} else {
+				if runtime, ok := s.opts.Jellyfin.(interface{ Configure(jellyfin.Config) error }); ok {
+					if current.MediaServer.Provider != integrationconfig.ProviderJellyfin {
+						return applyFailed("configured media server provider is not available")
+					}
+					configure = func(config mediaserver.Config) error {
+						return runtime.Configure(jellyfin.Config{URL: config.URL, APIKey: config.APIKey, UserID: config.UserID})
+					}
+					configured = true
+				}
+			}
+			if !configured {
+				return applyFailed("media server runtime does not support configuration updates")
+			}
+			if err := configure(current.MediaServer.RuntimeConfig()); err != nil {
+				return applyFailed("media server configuration could not be applied")
+			}
+			rollback = append(rollback, func() {
+				_ = configure(previous.MediaServer.RuntimeConfig())
+			})
+		} else {
+			return applyFailed("media server runtime does not support instance configuration")
 		}
-		if !configured {
-			return applyFailed("media server runtime does not support configuration updates")
-		}
-		if err := configure(mediaserver.Config{Provider: current.MediaServer.Provider, URL: current.MediaServer.URL, APIKey: current.MediaServer.APIKey, UserID: current.MediaServer.UserID}); err != nil {
-			return applyFailed("media server configuration could not be applied")
-		}
-		rollback = append(rollback, func() {
-			_ = configure(mediaserver.Config{Provider: previous.MediaServer.Provider, URL: previous.MediaServer.URL, APIKey: previous.MediaServer.APIKey, UserID: previous.MediaServer.UserID})
-		})
 	}
 	metadataChanged := previous.MetaTube.URL != current.MetaTube.URL || previous.MetaTube.Token != current.MetaTube.Token
 	if metadataChanged {
@@ -295,6 +476,20 @@ func (s *server) integrationConfigView() integrationConfigView {
 	view.Notion.DataSourceID, view.Notion.APIVersion, view.Notion.TokenSet = c.Notion.DataSourceID, c.Notion.APIVersion, c.Notion.Token != ""
 	view.Jellyfin.URL, view.Jellyfin.UserID, view.Jellyfin.APIKeySet = c.Jellyfin.URL, c.Jellyfin.UserID, c.Jellyfin.APIKey != ""
 	view.MediaServer.Provider, view.MediaServer.URL, view.MediaServer.UserID, view.MediaServer.APIKeySet = c.MediaServer.Provider, c.MediaServer.URL, c.MediaServer.UserID, c.MediaServer.APIKey != ""
+	view.MediaServer.PathMapping = c.MediaServer.PathMapping
+	view.MediaServers = make([]mediaServerInstanceView, 0, len(c.MediaServers))
+	for _, inst := range c.MediaServers {
+		view.MediaServers = append(view.MediaServers, mediaServerInstanceView{
+			ID:          inst.ID,
+			Name:        inst.Name,
+			Enabled:     inst.Enabled,
+			Provider:    inst.Provider,
+			URL:         inst.URL,
+			UserID:      inst.UserID,
+			APIKeySet:   inst.APIKey != "",
+			PathMapping: inst.PathMapping,
+		})
+	}
 	if providers, ok := s.mediaServer().(interface{ Providers() []string }); ok {
 		view.MediaServer.AvailableProviders = providers.Providers()
 	} else {

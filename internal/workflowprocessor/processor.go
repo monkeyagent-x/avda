@@ -1116,55 +1116,7 @@ func (e serviceExecutor) Execute(ctx context.Context, step store.WorkflowStep, o
 		return executionResult{JSON: resultJSON}, err
 
 	case "media_server.refresh":
-		if e.mediaServer == nil || !e.mediaServer.Configured() {
-			return executionResult{NeedsReview: true, ReviewErrorCode: "media_server_not_configured", ReviewMessage: "媒体服务器尚未配置可用连接，请先检查集成设置"}, nil
-		}
-		var input mediaServerRefreshOperationInput
-		if err := json.Unmarshal(inputJSON, &input); err != nil || len(input.Paths) == 0 || len(input.Paths) > 50 {
-			return executionResult{NeedsReview: true, ReviewErrorCode: "media_server_paths_invalid", ReviewMessage: "没有可核对的媒体服务器视频路径"}, nil
-		}
-		verifyCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
-		defer cancel()
-		verified := 0
-		for _, mediaPath := range input.Paths {
-			if !filepath.IsAbs(mediaPath) {
-				return executionResult{NeedsReview: true, ReviewErrorCode: "media_server_paths_invalid", ReviewMessage: "媒体路径不是服务器本地绝对路径"}, nil
-			}
-			err := e.mediaServer.NotifyPathUpdated(verifyCtx, mediaPath, mediaserver.ChangeCreated)
-			if err != nil {
-				return executionResult{}, fmt.Errorf("媒体服务器路径通知失败: %w", err)
-			}
-			found := false
-			for attempt := 0; attempt < 5; attempt++ {
-				item, findErr := e.mediaServer.FindByPath(verifyCtx, mediaPath)
-				if findErr != nil {
-					if verifyCtx.Err() != nil {
-						return executionResult{JSON: mustJSON(map[string]any{"verified": verified}), NeedsReview: true, ReviewErrorCode: "media_server_confirmation_required", ReviewMessage: "媒体服务器精确路径核对超时或失败；请检查媒体库路径映射和扫描状态后重试"}, nil
-					}
-					return executionResult{JSON: mustJSON(map[string]any{"verified": verified}), NeedsReview: true, ReviewErrorCode: "media_server_confirmation_required", ReviewMessage: "媒体服务器未能完成精确路径核对；请检查连接和媒体库状态"}, nil
-				}
-				if item != nil {
-					if strings.TrimSpace(item.ID) == "" {
-						return executionResult{JSON: mustJSON(map[string]any{"verified": verified}), NeedsReview: true, ReviewErrorCode: "media_server_confirmation_required", ReviewMessage: "媒体服务器返回的精确路径条目缺少 ID，需要人工检查"}, nil
-					}
-					verified++
-					found = true
-					break
-				}
-				if attempt < 4 {
-					select {
-					case <-verifyCtx.Done():
-						return executionResult{JSON: mustJSON(map[string]any{"verified": verified}), NeedsReview: true, ReviewErrorCode: "media_server_confirmation_required", ReviewMessage: "媒体服务器尚未完成路径核对，请检查媒体库路径映射后重试"}, nil
-					case <-time.After(2 * time.Second):
-					}
-				}
-			}
-			if !found {
-				return executionResult{JSON: mustJSON(map[string]any{"verified": verified}), NeedsReview: true, ReviewErrorCode: "media_server_confirmation_required", ReviewMessage: "媒体服务器已接受路径通知，但没有找到完全相同路径的条目；请检查路径映射和扫描状态后重试"}, nil
-			}
-		}
-		resultJSON, err := json.Marshal(map[string]any{"verified": verified})
-		return executionResult{JSON: resultJSON}, err
+		return e.executeMediaServerRefresh(ctx, inputJSON)
 
 	case "javdb.remove_from_list":
 		if e.javdbManager == nil {

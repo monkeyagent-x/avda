@@ -167,7 +167,7 @@ function OperationResultView({ operation }: { operation: Operation }) {
     </div>;
   }
   if (operation.kind === "media_server.refresh") {
-    return <div className="operation-result-card"><h3>媒体服务器核对完成</h3><p>已确认 <strong>{displayValue(value.verified) || "0"}</strong> 个视频文件已在媒体库中找到。</p></div>;
+    return <div className="operation-result-card"><h3>媒体服务器核对完成</h3><p>已完成 <strong>{displayValue(value.verified) || "0"}</strong> 次视频文件入库确认。</p></div>
   }
   if (operation.kind === "javdb.remove_from_list") {
     const outcomes: Record<string, string> = { removed: "已从清单移除", already_absent: "作品原本不在此清单", list_not_found: "清单中未找到该作品", reconciled_absent: "已确认作品不在清单中" };

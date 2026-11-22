@@ -57,22 +57,24 @@ export function FilePlanDiff({ plan }: { plan: Pick<FilePlan, "transfer_mode" | 
         <code title={targetDirectory}>{targetDirectory || plan.target_directory}</code>
       </div>
       {plan.blockers?.length ? <ul className="operation-result-alert">{plan.blockers.map((item) => <li key={item}>{item}</li>)}</ul> : null}
+      {videoEntries.some((entry) => /\.strm$/i.test(entry.source || "")) && <p className="footnote">网盘 STRM 索引随整理计划处理，视频本体仍保留在网盘。</p>}
       <div className="file-plan-diff-rows">
         {plan.entries.map((entry, index) => {
           const sourcePath = joinPath(plan.source_root_path, entry.source);
           const targetPath = joinPath(plan.target_root_path, entry.target);
           const source = relativeTo(sourceDirectory, sourcePath, entry.kind === "generated_nfo");
           const target = relativeTo(targetDirectory, targetPath, false);
+          const kindLabel = entry.kind === "video" && /\.strm$/i.test(entry.source || "") ? "网盘 STRM 索引" : kindNames[entry.kind] || "文件";
           const conflictLabel = entry.conflict_action === "skip" ? entry.kind === "generated_nfo" ? "目标已存在 · 不生成" : "目标已存在 · 跳过来源文件" : entry.conflict_action === "overwrite" ? "目标已存在 · 覆盖" : "";
           return (
             <div className="file-plan-diff-row" key={`${entry.source}-${entry.target}-${index}`}>
               <div className="file-plan-diff-file">
-                <span className="operation-file-kind">{[kindNames[entry.kind] || "文件", conflictLabel].filter(Boolean).join(" · ")}</span>
+                <span className="operation-file-kind">{[kindLabel, conflictLabel].filter(Boolean).join(" · ")}</span>
                 <code title={sourcePath || "新生成的文件"}>{source}</code>
               </div>
               <span className="file-plan-diff-arrow" aria-hidden="true">→</span>
               <div className="file-plan-diff-file is-target">
-                <span className="operation-file-kind">{entry.conflict_action === "skip" ? "保留现有目标" : entry.conflict_action === "overwrite" ? "覆盖现有目标" : entry.kind === "generated_nfo" ? "生成文件" : entry.source ? plan.transfer_mode === "direct_move" ? "直接移动后" : "移动后" : "新生成"}</span>
+                <span className="operation-file-kind">{entry.conflict_action === "skip" ? "保留现有目标" : entry.conflict_action === "overwrite" ? "覆盖现有目标" : entry.kind === "generated_nfo" ? "生成文件" : entry.source ? plan.transfer_mode === "copy" ? "复制后" : plan.transfer_mode === "direct_move" ? "直接移动后" : "移动后" : "新生成"}</span>
                 <code title={targetPath || entry.target}>{target}</code>
               </div>
             </div>

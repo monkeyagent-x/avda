@@ -639,12 +639,19 @@ type integrationCheckSource struct {
 	Error  string `json:"error,omitempty"`
 }
 
+type mediaServerCheck struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	integrationCheckSource
+}
+
 // checkIntegrations verifies bounded read access and deliberately discards the
 // records used for the probe, so connection checks cannot expose library data.
 func (s *server) checkIntegrations(w http.ResponseWriter, r *http.Request) {
 	type result struct {
-		name   string
-		source integrationCheckSource
+		name         string
+		source       integrationCheckSource
+		mediaServers []mediaServerCheck
 	}
 	results := make(chan result, 3)
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
@@ -652,6 +659,21 @@ func (s *server) checkIntegrations(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		source := integrationCheckSource{Status: "not_configured"}
 		client := s.mediaServer()
+		if fleet, ok := client.(interface {
+			CheckInstances(context.Context) []mediaserver.InstanceHealth
+		}); ok {
+			checks := fleet.CheckInstances(ctx)
+			instances := make([]mediaServerCheck, 0, len(checks))
+			for _, check := range checks {
+				status := integrationCheckSource{Status: check.Status, Error: safeIntegrationError(check.Err)}
+				instances = append(instances, mediaServerCheck{ID: check.ID, Name: check.Name, integrationCheckSource: status})
+				if status.Status == "error" || status.Status == "connected" && source.Status != "error" || status.Status == "user_id_missing" && source.Status == "not_configured" {
+					source = status
+				}
+			}
+			results <- result{name: "jellyfin", source: source, mediaServers: instances}
+			return
+		}
 		if client != nil && client.Configured() {
 			_, err := client.Recent(ctx, 1)
 			if err != nil {
@@ -691,13 +713,18 @@ func (s *server) checkIntegrations(w http.ResponseWriter, r *http.Request) {
 		results <- result{name: "javlibrary", source: source}
 	}()
 	out := make(map[string]integrationCheckSource, 3)
+	var mediaServers []mediaServerCheck
 	for range 3 {
 		value := <-results
 		out[value.name] = value.source
+		if value.name == "jellyfin" {
+			mediaServers = value.mediaServers
+		}
 	}
 	write(w, http.StatusOK, map[string]any{
 		"checked_at":   time.Now().UTC().Format(time.RFC3339),
 		"media_server": out["jellyfin"],
+		"media_servers": mediaServers,
 		"jellyfin":     out["jellyfin"],
 		"notion":       out["notion"],
 		"javlibrary":   out["javlibrary"],

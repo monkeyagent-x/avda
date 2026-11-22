@@ -35,6 +35,7 @@ import {
 import "./style.css";
 import { Toaster, toast } from "sonner";
 import { JavDBBrowserLogin, type JavDBBrowserInput, type JavDBBrowserLoginStatus } from "./JavDBBrowserLogin";
+import { MediaServerSettingsPanel } from "./MediaServerSettingsPanel";
 import { readWorkContext, workbenchHref, type WorkContext } from "./workContext";
 
 const NotionPage = lazy(() => import("./NotionPage"));
@@ -395,6 +396,7 @@ function SettingsPage({
     metadata: MetadataConnectionCheck;
     jellyfin: { status: ExternalConnectionStatus; error?: string };
     media_server: { status: ExternalConnectionStatus; error?: string };
+    media_servers?: ExternalIntegrationCheck["media_servers"];
     notion: { status: ExternalConnectionStatus; error?: string };
     javlibrary: { status: ExternalConnectionStatus; error?: string };
     externalCheckedAt: string;
@@ -403,21 +405,18 @@ function SettingsPage({
   const [connectionCheckError, setConnectionCheckError] = useState("");
   const [integrationConfig, setIntegrationConfig] = useState<IntegrationConfig | null>(null);
   const [savedIntegrationConfig, setSavedIntegrationConfig] = useState<IntegrationConfig | null>(null);
-  const mediaServerConfig = integrationConfig?.media_server ?? (integrationConfig ? {
-    provider: "jellyfin", url: integrationConfig.jellyfin.url, user_id: integrationConfig.jellyfin.user_id,
-    api_key_set: integrationConfig.jellyfin.api_key_set,
-  } : null);
-  const mediaServerLabel = mediaServerConfig?.provider === "jellyfin" ? "Jellyfin" : "媒体服务器";
+  const mediaServers = integrationConfig?.media_servers ?? [];
+  const enabledMediaServers = mediaServers.filter((instance) => instance.enabled).length;
   const [integrationLoading, setIntegrationLoading] = useState(true);
   const [integrationSaving, setIntegrationSaving] = useState(false);
   const [integrationNotice, setIntegrationNotice] = useState("");
   const [integrationError, setIntegrationError] = useState("");
-  const [integrationSecrets, setIntegrationSecrets] = useState({ jellyfin: "", metatube: "", javlibrary: "" });
-  const [clearIntegrationSecrets, setClearIntegrationSecrets] = useState({ jellyfin: false, metatube: false, javlibrary: false });
+  const [integrationSecrets, setIntegrationSecrets] = useState({ metatube: "", javlibrary: "" });
+  const [clearIntegrationSecrets, setClearIntegrationSecrets] = useState({ metatube: false, javlibrary: false });
   const resetIntegrationDraft = () => {
     if (savedIntegrationConfig) setIntegrationConfig(savedIntegrationConfig);
-    setIntegrationSecrets({ jellyfin: "", metatube: "", javlibrary: "" });
-    setClearIntegrationSecrets({ jellyfin: false, metatube: false, javlibrary: false });
+    setIntegrationSecrets({ metatube: "", javlibrary: "" });
+    setClearIntegrationSecrets({ metatube: false, javlibrary: false });
     setIntegrationError("");
     setIntegrationNotice("");
   };
@@ -662,6 +661,7 @@ function SettingsPage({
         metadata,
         jellyfin: { status: external.jellyfin.status, error: external.jellyfin.error },
         media_server: external.media_server ?? external.jellyfin,
+        media_servers: external.media_servers,
         notion: { status: external.notion.status, error: external.notion.error },
         javlibrary: { status: external.javlibrary.status, error: external.javlibrary.error },
         externalCheckedAt: external.checked_at,
@@ -1077,10 +1077,16 @@ function SettingsPage({
               <span className={`connection-status connection-${item.status}`}>{connectionStatusLabels[item.status] || item.status}</span>
               {item.error && <small>{item.error}</small>}
             </li>)}
+            {connectionCheck.media_servers?.map((instance) => <li key={instance.id}>
+              <strong>{instance.name}</strong>
+              <span className={`connection-status connection-${instance.status}`}>{instance.status === "disabled" ? "已停用" : connectionStatusLabels[instance.status] || instance.status}</span>
+              {instance.error && <small>{instance.error}</small>}
+            </li>)}
             {(["media_server", "notion", "javlibrary"] as const).map((service) => {
               const result = connectionCheck[service];
+              if (service === "media_server" && connectionCheck.media_servers?.length) return null;
               return <li key={service}>
-                <strong>{service === "media_server" ? mediaServerLabel : service === "notion" ? "Notion" : "JavLibrary"}</strong>
+                <strong>{service === "media_server" ? "媒体服务器" : service === "notion" ? "Notion" : "JavLibrary"}</strong>
                 <span className={`connection-status connection-${result.status}`}>{connectionStatusLabels[result.status] || result.status}</span>
                 {result.error && <small>{result.error}</small>}
               </li>;
@@ -1102,8 +1108,8 @@ function SettingsPage({
               <span className="integration-hub-action">管理连接</span>
             </button>
             <button type="button" className="integration-hub-entry" onClick={() => openIntegrationDetail("media_server")}>
-              <span className="integration-hub-description"><strong>{mediaServerLabel}</strong><small>媒体库地址、访问凭据与用户 ID</small></span>
-              <span className="integration-hub-state">{connectionCheck?.media_server ? connectionStatusLabels[connectionCheck.media_server.status] : mediaServerConfig?.api_key_set ? "凭据已保存，尚未检查" : mediaServerConfig?.url ? "缺少访问凭据" : "尚未配置"}</span>
+              <span className="integration-hub-description"><strong>媒体服务器</strong><small>Jellyfin、Emby 与各实例的启停和路径映射</small></span>
+              <span className="integration-hub-state">{mediaServers.length ? `${enabledMediaServers} / ${mediaServers.length} 台已启用` : "尚未配置实例"}</span>
               <span className="integration-hub-action">管理连接</span>
             </button>
           </div>
@@ -1140,14 +1146,19 @@ function SettingsPage({
         </section>
       </section> : <>
       <Button type="button" className="text-button integration-hub-back" onClick={backToIntegrationOverview}>← 返回服务与账号</Button>
-      {["media_server", "metatube", "javlibrary"].includes(integrationDetail) && <>
+      {integrationDetail === "media_server" && (integrationLoading ? <p role="status">正在读取媒体服务器设置…</p> : integrationConfig ? (
+        <MediaServerSettingsPanel config={integrationConfig} onSaved={(next) => {
+          setIntegrationConfig(next);
+          setSavedIntegrationConfig(next);
+          setConnectionCheck(null);
+        }} />
+      ) : <p role="alert">{integrationError || "无法读取媒体服务器设置。"}</p>)}
+      {["metatube", "javlibrary"].includes(integrationDetail) && <>
       <section className="setting-section service-config" aria-labelledby="integration-config-title">
-        <h2 id="integration-config-title">{integrationDetail === "media_server" ? mediaServerLabel : integrationDetail === "metatube" ? "MetaTube" : "JavLibrary"}</h2>
-        <p>{integrationDetail === "media_server"
-          ? "配置 Jellyfin 媒体库连接。地址、访问凭据和可选用户 ID 只影响媒体库读取；工作流中的入库操作会在相应步骤中单独确认。"
-          : integrationDetail === "metatube"
-            ? "配置 MetaTube 元数据服务。具体上游在工作流的元数据步骤中选择；这里仅管理服务地址和访问 Token。"
-            : "配置 JavLibrary 登录会话。Cookie 用于工作流中的“标记为已拥有”；保存后会立即切换会话。"}
+        <h2 id="integration-config-title">{integrationDetail === "metatube" ? "MetaTube" : "JavLibrary"}</h2>
+        <p>{integrationDetail === "metatube"
+          ? "配置 MetaTube 元数据服务。具体上游在工作流的元数据步骤中选择；这里仅管理服务地址和访问 Token。"
+          : "配置 JavLibrary 登录会话。Cookie 用于工作流中的“标记为已拥有”；保存后会立即切换会话。"}
           {" 凭据在服务器本地加密保存；已保存的密钥不会回显，留空会保留原值。若当前使用 HTTP，请仅在可信局域网内提交凭据。"}</p>
         {integrationLoading ? <p role="status">正在读取连接配置…</p> : integrationConfig && <form onSubmit={async (event) => {
           event.preventDefault(); setIntegrationSaving(true); setIntegrationError(""); setIntegrationNotice("");
@@ -1157,17 +1168,15 @@ function SettingsPage({
               method: "PUT",
               body: JSON.stringify({
                 notion: { data_source_id: savedNotionConfig.notion.data_source_id, api_version: savedNotionConfig.notion.api_version, token: "", clear_token: false },
-                media_server: { provider: mediaServerConfig?.provider || "jellyfin", url: mediaServerConfig?.url || "", user_id: mediaServerConfig?.user_id || "", api_key: integrationSecrets.jellyfin, clear_api_key: clearIntegrationSecrets.jellyfin },
-                jellyfin: { url: mediaServerConfig?.url || "", user_id: mediaServerConfig?.user_id || "", api_key: integrationSecrets.jellyfin, clear_api_key: clearIntegrationSecrets.jellyfin },
                 metatube: { url: integrationConfig.metatube.url, token: integrationSecrets.metatube, clear_token: clearIntegrationSecrets.metatube },
                 javlibrary: { cookie: integrationSecrets.javlibrary, clear_cookie: clearIntegrationSecrets.javlibrary },
               }),
             });
             setIntegrationConfig(result.config);
             setSavedIntegrationConfig(result.config);
-            setIntegrationSecrets({ jellyfin: "", metatube: "", javlibrary: "" });
-            setClearIntegrationSecrets({ jellyfin: false, metatube: false, javlibrary: false });
-            setIntegrationNotice(result.javlibrary_applied_immediately ? "JavLibrary 会话已加密保存并切换。" : `${integrationDetail === "media_server" ? mediaServerLabel : integrationDetail === "metatube" ? "MetaTube" : "JavLibrary"} 配置已加密保存并立即生效。`);
+            setIntegrationSecrets({ metatube: "", javlibrary: "" });
+            setClearIntegrationSecrets({ metatube: false, javlibrary: false });
+            setIntegrationNotice(result.javlibrary_applied_immediately ? "JavLibrary 会话已加密保存并切换。" : `${integrationDetail === "metatube" ? "MetaTube" : "JavLibrary"} 配置已加密保存并立即生效。`);
           } catch (error) { setIntegrationError(error instanceof Error ? error.message : "保存集成设置失败。"); }
           finally { setIntegrationSaving(false); }
         }}>
@@ -1177,13 +1186,6 @@ function SettingsPage({
               <label className="field">登录 Cookie<Input type="password" autoComplete="new-password" value={integrationSecrets.javlibrary} placeholder={integrationConfig.javlibrary.cookie_set ? "已保存；留空保留" : "粘贴 JavLibrary Cookie"} onChange={(e) => { setIntegrationSecrets({ ...integrationSecrets, javlibrary: e.target.value }); setClearIntegrationSecrets({ ...clearIntegrationSecrets, javlibrary: false }); }} /></label>
               <p className="footnote mt-2">用于工作流中的“标记为已拥有”。Cookie 加密保存在本机，保存后立即切换会话。经局域网 HTTP 提交会以明文传输。</p>
               {integrationConfig.javlibrary.cookie_set && <Button type="button" onClick={() => { setIntegrationSecrets({ ...integrationSecrets, javlibrary: "" }); setClearIntegrationSecrets({ ...clearIntegrationSecrets, javlibrary: true }); }}>清除已保存 Cookie</Button>}
-            </div>}
-            {integrationDetail === "media_server" && <div className="integration-service-card">
-              <h3 className="mb-3">媒体服务器连接</h3>
-              <label className="field">服务地址<Input type="url" value={mediaServerConfig?.url || ""} onChange={(e) => setIntegrationConfig({ ...integrationConfig, media_server: { provider: mediaServerConfig?.provider || "jellyfin", url: e.target.value, user_id: mediaServerConfig?.user_id || "", api_key_set: mediaServerConfig?.api_key_set || false } })} placeholder="http://192.168.1.10:8096" /></label>
-              <label className="field mt-3">访问凭据<Input type="password" autoComplete="new-password" value={integrationSecrets.jellyfin} placeholder={mediaServerConfig?.api_key_set ? "已保存；留空保留" : `${mediaServerLabel} API Key`} onChange={(e) => { setIntegrationSecrets({ ...integrationSecrets, jellyfin: e.target.value }); setClearIntegrationSecrets({ ...clearIntegrationSecrets, jellyfin: false }); }} /></label>
-              {mediaServerConfig?.api_key_set && <Button type="button" onClick={() => { setIntegrationSecrets({ ...integrationSecrets, jellyfin: "" }); setClearIntegrationSecrets({ ...clearIntegrationSecrets, jellyfin: true }); }}>清除已保存访问凭据</Button>}
-              <label className="field mt-3">用户 ID（可选）<Input value={mediaServerConfig?.user_id || ""} onChange={(e) => setIntegrationConfig({ ...integrationConfig, media_server: { provider: mediaServerConfig?.provider || "jellyfin", url: mediaServerConfig?.url || "", user_id: e.target.value, api_key_set: mediaServerConfig?.api_key_set || false } })} /></label>
             </div>}
             {integrationDetail === "metatube" && ( ["metatube"] as const).map((service) => {
               const title = "MetaTube";
@@ -1200,7 +1202,7 @@ function SettingsPage({
           {!integrationConfig.can_save && <p className="notice" role="status">服务端凭据加密存储不可用，当前不能从页面保存服务密钥；请检查密钥文件及权限。</p>}
           {integrationError && <p className="connection-check-error" role="alert">{integrationError}</p>}
           {integrationNotice && <p role="status" className="footnote">{integrationNotice}</p>}
-          <Button type="submit" className="primary mt-4" disabled={!integrationConfig.can_save || integrationSaving}>{integrationSaving ? "正在加密保存…" : `保存${integrationDetail === "media_server" ? mediaServerLabel : integrationDetail === "metatube" ? "MetaTube" : "JavLibrary"}配置`}</Button>
+          <Button type="submit" className="primary mt-4" disabled={!integrationConfig.can_save || integrationSaving}>{integrationSaving ? "正在加密保存…" : `保存${integrationDetail === "metatube" ? "MetaTube" : "JavLibrary"}配置`}</Button>
         </form>}
       </section>
       </>}
@@ -1668,7 +1670,7 @@ function App() {
             <h2>媒体与发现</h2>
             <a href="#/downloads" aria-current={activeNavigationPath === "/downloads" ? "page" : undefined}><AppIcon className="main-nav-icon" name="download" />下载与入库</a>
             <a href="#/watch" aria-current={activeNavigationPath === "/watch" ? "page" : undefined}><AppIcon className="main-nav-icon" name="watch" />追更中心</a>
-            <a href="#/jellyfin" aria-current={activeNavigationPath === "/jellyfin" ? "page" : undefined}><AppIcon className="main-nav-icon" name="jellyfin" />Jellyfin 媒体库</a>
+            <a href="#/jellyfin" aria-current={activeNavigationPath === "/jellyfin" ? "page" : undefined}><AppIcon className="main-nav-icon" name="server" />媒体服务器库</a>
             <a href="#/media" aria-current={activeNavigationPath === "/media" ? "page" : undefined}><AppIcon className="main-nav-icon" name="folder" />媒体目录</a>
             <a href="#/search" aria-current={activeNavigationPath === "/search" ? "page" : undefined}><AppIcon className="main-nav-icon" name="search" />统一搜索</a>
             <a href="#/actors" aria-current={activeNavigationPath === "/actors" ? "page" : undefined}><AppIcon className="main-nav-icon" name="user" />演员</a>
@@ -1755,8 +1757,8 @@ function App() {
             }, "Notion 录入或更新已进入操作记录")} />
           ) : routePath === "/settings" || routePath.startsWith("/settings/") ? (
             <SettingsPage
-              initialView={routePath === "/settings/security" ? "security" : routePath === "/settings/maintenance" ? "maintenance" : ["/settings/integrations", "/settings/services", "/settings/downloads", "/settings/javdb"].includes(routePath) ? "integrations" : "media"}
-            initialIntegrationDetail={routePath === "/settings/downloads" ? "downloads" : routePath === "/settings/javdb" ? "javdb" : "overview"}
+              initialView={routePath === "/settings/security" ? "security" : routePath === "/settings/maintenance" ? "maintenance" : ["/settings/integrations", "/settings/services", "/settings/downloads", "/settings/javdb", "/settings/media-servers"].includes(routePath) ? "integrations" : "media"}
+              initialIntegrationDetail={routePath === "/settings/downloads" ? "downloads" : routePath === "/settings/javdb" ? "javdb" : routePath === "/settings/media-servers" ? "media_server" : "overview"}
               settings={settings}
               javdbSession={javdbSession}
               javdbBrowserStatus={javdbBrowserStatus}

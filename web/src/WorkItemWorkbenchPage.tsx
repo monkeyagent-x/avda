@@ -107,6 +107,10 @@ function parsedEntryIdentity(entry: MediaDirectoryEntry) {
   return entry.identity?.number || parseMediaFilename(entry.name).number || "";
 }
 
+function isPrimaryMedia(kind?: string) {
+  return kind === "video" || kind === "strm";
+}
+
 function workDirectoryPath(context: WorkContext) {
   if (!context.path) return "";
   return context.pathKind === "directory" ? context.path : parentPath(context.path);
@@ -137,12 +141,12 @@ function useLocalWorkMetadata(context: WorkContext, refresh: number) {
       const entries = listing.entries || [];
       const identity = normalizeWorkIdentity(context.identity || parseMediaFilename(context.path || "").number);
       const currentStem = fileStem((context.path || "").split("/").pop() || "").toLowerCase();
-      const videos = entries.filter((entry) => entry.kind === "video");
+      const videos = entries.filter((entry) => isPrimaryMedia(entry.kind));
       const matchingVideos = videos.filter((entry) => {
         const entryIdentity = normalizeWorkIdentity(parsedEntryIdentity(entry));
         return identity ? entryIdentity === identity : fileStem(entry.name).toLowerCase() === currentStem;
       });
-      const videoPath = context.pathKind === "video" ? context.path : matchingVideos.length === 1 ? matchingVideos[0].path : undefined;
+      const videoPath = isPrimaryMedia(context.pathKind) ? context.path : matchingVideos.length === 1 ? matchingVideos[0].path : undefined;
 
       const nfos = entries.filter((entry) => entry.kind === "nfo");
       let nfoPath = context.pathKind === "nfo" ? context.path : undefined;
@@ -402,17 +406,17 @@ function MediaContextFiles({ context, onReviewIdentity, resolvedVideoPath, fileR
   const allEntries = listing?.entries || [];
   const currentIsDirectory = context.pathKind === "directory";
   const workIdentity = normalizeWorkIdentity(context.identity || parseMediaFilename(context.path || "").number);
-  const allVideos = allEntries.filter((entry) => entry.kind === "video");
+  const allVideos = allEntries.filter((entry) => isPrimaryMedia(entry.kind));
   const videos = currentIsDirectory ? allVideos : allVideos.filter((entry) => {
     const parsedIdentity = normalizeWorkIdentity(parsedEntryIdentity(entry));
     const currentStem = fileStem((context.path || "").split("/").pop() || "").toLowerCase();
     return workIdentity ? parsedIdentity === workIdentity : fileStem(entry.name).toLowerCase() === currentStem;
   });
-  const associationVideoPath = context.pathKind === "video" ? context.path : resolvedVideoPath;
+  const associationVideoPath = isPrimaryMedia(context.pathKind) ? context.path : resolvedVideoPath;
   const directoryNFOS = allEntries.filter((entry) => entry.kind === "nfo");
   const entries = currentIsDirectory ? allEntries : allEntries.filter((entry) => {
     if (entry.path === context.path) return true;
-    if (entry.kind === "video") return videos.some((video) => video.path === entry.path);
+    if (isPrimaryMedia(entry.kind)) return videos.some((video) => video.path === entry.path);
     if (sidecarAssociations.some((file) => file.root === context.root && file.path === entry.path && (file.video_path === associationVideoPath || videos.some((video) => video.path === file.video_path)))) return true;
     const entryIdentity = normalizeWorkIdentity(parsedEntryIdentity(entry));
     if (workIdentity && entryIdentity === workIdentity) return true;
@@ -503,17 +507,18 @@ function MediaContextFiles({ context, onReviewIdentity, resolvedVideoPath, fileR
                     <li key={entry.path} className={isContextFile ? "is-context-file" : undefined}>
                       <div className="work-item-file-main">
                         <strong title={entry.name}>{entry.name}</strong>
-                        <span>{entry.kind === "video" ? "视频" : entry.kind === "subtitle" ? "字幕" : entry.kind === "nfo" ? "NFO" : entry.kind === "image" ? "图片" : entry.kind === "directory" ? "目录" : entry.kind === "strm" ? "STRM 引用" : "其他文件"} · {entry.size.toLocaleString("zh-CN")} B</span>
+                        <span>{entry.kind === "video" ? "视频" : entry.kind === "subtitle" ? "字幕" : entry.kind === "nfo" ? "NFO" : entry.kind === "image" ? "图片" : entry.kind === "directory" ? "目录" : entry.kind === "strm" ? "网盘 STRM 索引" : "其他文件"} · {entry.size.toLocaleString("zh-CN")} B</span>
                         {(entry.identity?.number || entry.identity?.variants?.length) && <span>{entry.identity.number && `${entry.identity.confidence === "needs_review" ? "待核番号" : "识别番号"} ${entry.identity.number}`}{entry.identity.variants?.length ? ` · ${entry.identity.variants.join(" · ")}` : ""}</span>}
                       </div>
                       <div className="work-item-file-relation">
-                        {isContextFile ? <span>当前来源</span> : conflictingManualOwners ? <span>存在多个人工归属；整理计划会阻止执行，请重新指定</span> : manuallyAssociated ? <span>已人工关联到当前视频</span> : manualOwner ? <span>已人工关联到 {manualOwner.video_path.split("/").pop()}</span> : owner ? <span>按文件名和番号唯一关联至 {owner.name}</span> : ["subtitle", "nfo", "image"].includes(entry.kind) ? <span>同目录，归属不明确，保留待确认</span> : entry.kind === "strm" ? <span>引用与本地视频分别保留；不探测远端地址</span> : null}
+                        {entry.kind === "strm" && <span>整理本地索引和关联文件，视频本体保留在网盘</span>}
+                        {isContextFile ? <span>当前来源</span> : conflictingManualOwners ? <span>存在多个人工归属；整理计划会阻止执行，请重新指定</span> : manuallyAssociated ? <span>已人工关联到当前视频</span> : manualOwner ? <span>已人工关联到 {manualOwner.video_path.split("/").pop()}</span> : owner ? <span>按文件名和番号唯一关联至 {owner.name}</span> : ["subtitle", "nfo", "image"].includes(entry.kind) ? <span>同目录，归属不明确，保留待确认</span> : null}
                         {entry.kind === "image" && context.root && <LocalImagePreview entry={entry} root={context.root} />}
                         {!isContextFile && context.workId && context.identity && context.root && associationVideoPath && ["subtitle", "nfo", "image"].includes(entry.kind) && (!owner || manuallyAssociated || !!manualOwner || conflictingManualOwners) && <button type="button" className="work-item-inline-action" disabled={associationBusy === entry.path} onClick={() => void setManualAssociation(entry, manuallyAssociated && !conflictingManualOwners)}>{associationBusy === entry.path ? "正在保存…" : conflictingManualOwners ? "重设归属到当前视频" : manuallyAssociated ? "撤销关联" : manualOwner ? "改关联到当前视频" : "关联到当前视频"}</button>}
                         {entry.kind === "nfo" && <button type="button" className="work-item-inline-action" onClick={() => void loadNFO(entry.path)}>{selectedNFO === entry.path ? "关闭 NFO" : "读取 NFO 证据"}</button>}
-                        {entry.kind === "video" && entry.identity?.confidence === "needs_review" && entry.identity.number && <button type="button" className="work-item-inline-action" onClick={() => onReviewIdentity(entry.identity!.number!)}>核对文件名番号</button>}
+                        {isPrimaryMedia(entry.kind) && entry.identity?.confidence === "needs_review" && entry.identity.number && <button type="button" className="work-item-inline-action" onClick={() => onReviewIdentity(entry.identity!.number!)}>核对文件名番号</button>}
                         {entry.kind === "strm" && <button type="button" className="work-item-inline-action" onClick={() => void loadSTRM(entry.path)}>{selectedSTRM === entry.path ? "关闭引用" : "查看引用内容"}</button>}
-                        {["video", "strm"].includes(entry.kind) && <a className="work-item-inline-action" href={workbenchHref({ ...context, identity: entry.identity?.confidence === "recognized" ? entry.identity.number || context.identity : context.identity, path: entry.path, pathKind: entry.kind, focus: "files" })}>设为当前文件</a>}
+                        {isPrimaryMedia(entry.kind) && <a className="work-item-inline-action" href={workbenchHref({ ...context, identity: entry.identity?.confidence === "recognized" ? entry.identity.number || context.identity : context.identity, path: entry.path, pathKind: entry.kind, focus: "files" })}>设为当前文件</a>}
                       </div>
                       {selectedNFO === entry.path && <div className="work-item-nfo-preview">{nfoLoading ? <p role="status">正在读取 NFO…</p> : nfoError ? <p role="alert">{nfoError}</p> : <>
                         {nfoEvidence?.warning && <p role="status">{nfoEvidence.warning}</p>}
@@ -769,7 +774,7 @@ export default function WorkItemWorkbenchPage({ context: routeContext, loading, 
     return () => { active = false; controller.abort(); };
   }, [context.workflowId, context.runId, context.candidateId, context.focus, candidateRefresh]);
 
-  const effectiveVideoPath = context.pathKind === "video" ? context.path : localWork.videoPath;
+  const effectiveVideoPath = isPrimaryMedia(context.pathKind) ? context.path : localWork.videoPath;
   const actionContext: WorkContext = {
     ...context,
     title: displayTitle || title || undefined,
@@ -797,7 +802,7 @@ export default function WorkItemWorkbenchPage({ context: routeContext, loading, 
       : context.source === "aria2" ? "返回下载与入库"
         : context.source === "release_watch" ? "返回追更中心"
           : context.identity ? "返回统一搜索" : "返回总览";
-  const supportsMediaActions = !context.pathKind || context.pathKind === "directory" || context.pathKind === "video" || !!effectiveVideoPath;
+  const supportsMediaActions = !context.pathKind || context.pathKind === "directory" || !!effectiveVideoPath;
   const supportsSubtitleSearch = !!identity && !!context.root && !!effectiveVideoPath;
   const metadata = displayMetadata;
   const metadataEntries = Object.entries(metadata).filter(([key, value]) => Boolean(metadataFieldLabels[key]) && value !== "" && value !== null && value !== undefined && (!Array.isArray(value) || value.length > 0));
@@ -923,7 +928,7 @@ export default function WorkItemWorkbenchPage({ context: routeContext, loading, 
           <div className="work-item-identity-row">
             {storedContext?.identity_origin === "manual" && <span className="work-item-identity-origin">番号已人工修正</span>}
             <ExternalSearchLinks query={workNumberSearchTerm(identity)} className="work-item-external-search-links" ariaLabel={`${identity} 外部站点搜索`} />
-            {mediaServerItemURL && <a className="work-item-jellyfin-shortcut" href={mediaServerItemURL} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer"><AppIcon name="jellyfin" size={14} />Jellyfin</a>}
+            {mediaServerItemURL && <a className="work-item-jellyfin-shortcut" href={mediaServerItemURL} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer"><AppIcon name="server" size={14} />打开媒体条目</a>}
             {!context.workflowId && !context.candidateId && !context.operationId && <button className="work-item-inline-action" type="button" onClick={() => setIdentityEditing((value) => !value)} aria-expanded={identityEditing}>{identity ? "修正番号" : "补充番号"}</button>}
           </div>
           {identityEditing && <form className="work-item-identity-editor" onSubmit={(event) => void saveIdentity(event)}>
@@ -940,7 +945,7 @@ export default function WorkItemWorkbenchPage({ context: routeContext, loading, 
           <a className="work-item-action-primary" href={workLinks.files} aria-disabled={!identity || !context.path || !context.root?.startsWith("import") || !supportsMediaActions} onClick={(event) => { if (!identity || !context.path || !context.root?.startsWith("import") || !supportsMediaActions) event.preventDefault(); }}><AppIcon name="folder" size={18} /><span><strong>预览文件整理</strong><small>{context.path && context.root?.startsWith("import") && supportsMediaActions ? "核对配套文件与目标位置" : "需要导入目录中的视频或目录"}</small></span></a>
           <a className="work-item-action-secondary" href={workLinks.metadata} aria-disabled={!identity} onClick={(event) => { if (!identity) event.preventDefault(); }}><AppIcon name="metadata" size={18} /><span><strong>查询元信息</strong><small>{identity ? "查看来源、演员与资料差异" : "先补充作品编号"}</small></span></a>
           <AddToReleaseListButton compact className="work-item-add-list-action" work={{ number: identity || undefined, title: displayTitle || context.title || identity || "未命名作品", date: context.releaseDate, cover_url: context.coverUrl, source: context.source, source_id: context.sourceId, source_url: context.sourceURL, source_path: context.path }} />
-          <a className="work-item-action-secondary" href={workLinks.subtitle} aria-disabled={!identity || !supportsSubtitleSearch} onClick={(event) => { if (!identity || !supportsSubtitleSearch) event.preventDefault(); }}><AppIcon name="document" size={18} /><span><strong>查找字幕</strong><small>{supportsSubtitleSearch ? context.pathKind === "video" ? "查看可用字幕并选择下载" : "已定位到本作品的视频文件" : "当前目录没有唯一匹配的视频文件"}</small></span></a>
+          <a className="work-item-action-secondary" href={workLinks.subtitle} aria-disabled={!identity || !supportsSubtitleSearch} onClick={(event) => { if (!identity || !supportsSubtitleSearch) event.preventDefault(); }}><AppIcon name="document" size={18} /><span><strong>查找字幕</strong><small>{supportsSubtitleSearch ? isPrimaryMedia(context.pathKind) ? "查看可用字幕并选择下载" : "已定位到本作品的主媒体文件" : "当前目录没有唯一匹配的主媒体文件"}</small></span></a>
           <small>单项操作会单独记录，不会自动运行完整流程。</small>
         </nav>
       </header>

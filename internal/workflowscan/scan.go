@@ -87,7 +87,7 @@ var videoExtensions = map[string]struct{}{
 	".3gp": {}, ".asf": {}, ".avi": {}, ".divx": {}, ".flv": {},
 	".m2ts": {}, ".m4v": {}, ".mkv": {}, ".mov": {}, ".mp4": {},
 	".mpeg": {}, ".mpg": {}, ".mts": {}, ".ogv": {}, ".rm": {},
-	".rmvb": {}, ".ts": {}, ".vob": {}, ".webm": {}, ".wmv": {},
+	".rmvb": {}, ".strm": {}, ".ts": {}, ".vob": {}, ".webm": {}, ".wmv": {},
 }
 
 // IsVideoPath reports whether a path has a supported video extension.

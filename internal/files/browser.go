@@ -275,6 +275,10 @@ func ReadMediaNFO(cfg Config, root, relative string) (string, error) {
 		return "", err
 	}
 	defer rootFile.Close()
+	return readMediaNFO(rootFile, normalized)
+}
+
+func readMediaNFO(rootFile *os.File, normalized string) (string, error) {
 	file, err := openBeneath(rootFile, normalized, false)
 	if err != nil {
 		return "", ErrMediaEntryNotFound

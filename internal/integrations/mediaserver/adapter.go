@@ -35,6 +35,7 @@ type Library struct {
 	ID             string `json:"id"`
 	Name           string `json:"name"`
 	CollectionType string `json:"collection_type,omitempty"`
+	ServerName     string `json:"server_name,omitempty"`
 }
 
 // LibraryPage is one bounded page of media items.

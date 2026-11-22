@@ -13,8 +13,8 @@ const sourceOptions: { id: SearchSource; name: string; detail: string }[] = [
   { id: "javdb", name: "JavDB", detail: "站点候选与封面" },
   { id: "metatube", name: "MetaTube", detail: "已配置时优先查询" },
   { id: "r18dev", name: "R18.dev", detail: "备用番号查询来源" },
-  { id: "jellyfin", name: "Jellyfin", detail: "媒体库条目" },
-  { id: "local", name: "本地目录", detail: "服务器配置根目录内的视频" },
+  { id: "jellyfin", name: "媒体服务器", detail: "Jellyfin 或 Emby 的媒体库条目" },
+  { id: "local", name: "本地目录", detail: "已配置目录中的视频和 STRM 索引" },
   { id: "notion", name: "Notion", detail: "个人目录记录" },
 ];
 
@@ -48,7 +48,7 @@ function notConfiguredHint(source: SearchSource) {
   if (source === "javdb") return "请先在设置页导入 Cookie 或完成专用浏览器登录。";
   if (source === "notion") return "请先在 Notion 页配置 Token 并选择 data source。";
   if (source === "local") return "请先在设置页填写导入目录或媒体库目录，并确保 AVDA 对目录有读取权限。";
-  return "请先在设置页配置 Jellyfin 地址和 API Key。";
+  return "请先在设置页配置媒体服务器地址和 API Key。";
 }
 
 function displayDate(value?: string) {

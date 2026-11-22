@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"avda/internal/domain"
 	"avda/internal/files"
+	"avda/internal/integrations/mediaserver"
 	"avda/internal/metadata"
 	"avda/internal/store"
 	"avda/internal/workflowscan"
@@ -75,6 +77,7 @@ func TestExternalWorkflowStepPreparationUsesTrustedIdentityAndReceipt(t *testing
 			TargetDirectory: "ABP-123",
 			Files: []files.ArchivedFile{
 				{Path: "ABP-123.mkv", Kind: "video"},
+				{Path: "ABP-123-CD2.strm", Kind: "video"},
 				{Path: "ABP-123.zh.srt", Kind: "subtitle"},
 			},
 		},
@@ -88,7 +91,7 @@ func TestExternalWorkflowStepPreparationUsesTrustedIdentityAndReceipt(t *testing
 	if err = json.Unmarshal(input, &mediaServerInput); err != nil {
 		t.Fatal(err)
 	}
-	if len(mediaServerInput.Paths) != 1 || mediaServerInput.Paths[0] != filepath.Join(root, "ABP-123", "ABP-123.mkv") {
+	if len(mediaServerInput.Paths) != 2 || mediaServerInput.Paths[0] != filepath.Join(root, "ABP-123", "ABP-123.mkv") || mediaServerInput.Paths[1] != filepath.Join(root, "ABP-123", "ABP-123-CD2.strm") {
 		t.Fatalf("media server paths=%v", mediaServerInput.Paths)
 	}
 
@@ -119,6 +122,94 @@ func TestExternalWorkflowStepPreparationUsesTrustedIdentityAndReceipt(t *testing
 	}
 }
 
+func TestMediaServerRefreshMapsSTRMPathsAndVerifiesAfterDirectoryRefresh(t *testing.T) {
+	ctx := context.Background()
+	adapter := &directoryRefreshAdapter{}
+	registry := mediaserver.NewRegistry()
+	if err := registry.Register("emby", func(mediaserver.Config) (mediaserver.Adapter, error) { return adapter, nil }); err != nil {
+		t.Fatal(err)
+	}
+	localPrefix, remotePrefix := filepath.Join(t.TempDir(), "library"), filepath.Join(t.TempDir(), "emby")
+	runtime, err := mediaserver.NewRuntime(registry, mediaserver.Config{Provider: "emby", PathMapping: mediaserver.PathMapping{LocalPrefix: localPrefix + "/", MediaServerPrefix: remotePrefix}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer runtime.Close()
+	directory := filepath.Join(remotePrefix, "ABP-123")
+	localPath := filepath.Join(localPrefix, "ABP-123", "ABP-123.strm")
+	remotePath := filepath.Join(directory, "ABP-123.strm")
+	adapter.itemPath = remotePath
+	if mapped, err := runtime.ItemPath(ctx, "1"); err != nil || mapped != localPath {
+		t.Fatalf("local item path=%q err=%v", mapped, err)
+	}
+	adapter.itemPath = remotePrefix + "-other/ABP-123.strm"
+	if mapped, err := runtime.ItemPath(ctx, "1"); err != nil || mapped != adapter.itemPath {
+		t.Fatalf("item path outside mapped prefix was translated: %q err=%v", mapped, err)
+	}
+	executor := serviceExecutor{mediaServer: runtime}
+	result, err := executor.Execute(ctx, store.WorkflowStep{Kind: "media_server.refresh"}, "", mustJSON(mediaServerRefreshOperationInput{Paths: []string{localPath}}), nodeContext{})
+	if err != nil || result.NeedsReview || string(result.JSON) != `{"verified":1}` {
+		t.Fatalf("refresh=%+v err=%v", result, err)
+	}
+	want := []string{"notify " + remotePath, "find " + remotePath, "refresh " + directory, "find " + remotePath}
+	if fmt.Sprint(adapter.calls) != fmt.Sprint(want) {
+		t.Fatalf("refresh calls=%v want=%v", adapter.calls, want)
+	}
+}
+
+func TestMediaServerRefreshReportsFailureAfterVerifyingOtherInstances(t *testing.T) {
+	mediaPath := filepath.Join(t.TempDir(), "ABP-123.strm")
+	healthy := &directoryRefreshAdapter{refreshed: true}
+	result := refreshMediaServerTargets(context.Background(), []string{mediaPath}, []mediaserver.IndexTarget{
+		{Name: "Emby", Indexer: unavailableMediaIndexer{}, Paths: []string{mediaPath}},
+		{Name: "Jellyfin", Indexer: healthy, Paths: []string{mediaPath}},
+	})
+	if !result.NeedsReview || !strings.Contains(result.ReviewMessage, "Emby") || string(result.JSON) != `{"verified":1}` {
+		t.Fatalf("refresh result = %+v", result)
+	}
+	if len(healthy.calls) != 2 || healthy.calls[1] != "find "+mediaPath {
+		t.Fatalf("healthy instance did not verify archived path: %v", healthy.calls)
+	}
+}
+
+type unavailableMediaIndexer struct{ mediaserver.FileIndexer }
+
+func (unavailableMediaIndexer) NotifyPathUpdated(context.Context, string, mediaserver.ChangeType) error {
+	return &mediaserver.Error{Kind: mediaserver.ErrorUnavailable}
+}
+
+type directoryRefreshAdapter struct {
+	mediaserver.Adapter
+	itemPath  string
+	calls     []string
+	refreshed bool
+}
+
+func (*directoryRefreshAdapter) Configured() bool { return true }
+
+func (a *directoryRefreshAdapter) ItemPath(context.Context, string) (string, error) {
+	return a.itemPath, nil
+}
+
+func (a *directoryRefreshAdapter) NotifyPathUpdated(_ context.Context, path string, _ mediaserver.ChangeType) error {
+	a.calls = append(a.calls, "notify "+path)
+	return nil
+}
+
+func (a *directoryRefreshAdapter) FindByPath(_ context.Context, path string) (*mediaserver.Item, error) {
+	a.calls = append(a.calls, "find "+path)
+	if a.refreshed {
+		return &mediaserver.Item{ID: "1"}, nil
+	}
+	return nil, nil
+}
+
+func (a *directoryRefreshAdapter) RefreshPath(_ context.Context, path string) error {
+	a.calls = append(a.calls, "refresh "+path)
+	a.refreshed = true
+	return nil
+}
+
 func TestActiveFileConfigPrefersPersistedDirectoriesOverStaleCache(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {
@@ -141,7 +232,7 @@ func TestActiveFileConfigPrefersPersistedDirectoriesOverStaleCache(t *testing.T)
 		t.Fatal(err)
 	}
 
-	got := (serviceExecutor{store: st, fileConfig: files.Config{ImportRoot: oldImport, LibraryRoot: oldImport}}).activeFileConfig()
+	got := (serviceExecutor{store: st, fileConfig: files.Config{ImportRoot: oldImport, LibraryRoot: oldImport}}).activeFileConfig(store.WorkflowRun{})
 	if got.ImportRoot != newImport || len(got.ImportRoots) != 1 || got.ImportRoots[0] != newImport || got.LibraryRoot != newLibrary {
 		t.Fatalf("activeFileConfig() = %+v, want persisted directories", got)
 	}

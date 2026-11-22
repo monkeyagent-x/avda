@@ -83,6 +83,10 @@ func BuildMediaCatalog(ctx context.Context, cfg Config) (MediaCatalog, error) {
 		if err != nil || !rootInfo.IsDir() {
 			continue
 		}
+		rootFile, err := openRoot(resolved)
+		if err != nil {
+			continue
+		}
 		walkErr := filepath.WalkDir(resolved, func(current string, entry fs.DirEntry, walkErr error) error {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -95,7 +99,7 @@ func BuildMediaCatalog(ctx context.Context, cfg Config) (MediaCatalog, error) {
 				catalog.Truncated = true
 				return fs.SkipAll
 			}
-			if entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 {
+			if !entry.Type().IsRegular() {
 				return nil
 			}
 			if !isCatalogVideo(entry.Name()) {
@@ -106,13 +110,14 @@ func BuildMediaCatalog(ctx context.Context, cfg Config) (MediaCatalog, error) {
 				return nil
 			}
 			relative = filepath.ToSlash(relative)
-			catalog.Items = append(catalog.Items, catalogItem(root, relative, current, entry.Name()))
+			catalog.Items = append(catalog.Items, catalogItem(root, rootFile, relative, current, entry.Name()))
 			if len(catalog.Items) >= mediaCatalogItemLimit {
 				catalog.Truncated = true
 				return fs.SkipAll
 			}
 			return nil
 		})
+		rootFile.Close()
 		if walkErr != nil && walkErr != fs.SkipAll && ctx.Err() != nil {
 			return catalog, ctx.Err()
 		}
@@ -131,48 +136,81 @@ func BuildMediaCatalog(ctx context.Context, cfg Config) (MediaCatalog, error) {
 
 func isCatalogVideo(name string) bool {
 	switch strings.ToLower(filepath.Ext(name)) {
-	case ".avi", ".flv", ".iso", ".m2ts", ".m4v", ".mkv", ".mov", ".mp4", ".mpeg", ".mpg", ".ogv", ".ts", ".vob", ".webm", ".wmv":
+	case ".avi", ".flv", ".iso", ".m2ts", ".m4v", ".mkv", ".mov", ".mp4", ".mpeg", ".mpg", ".ogv", ".strm", ".ts", ".vob", ".webm", ".wmv":
 		return true
 	default:
 		return false
 	}
 }
 
-func catalogItem(root catalogRoot, relative, videoPath, filename string) MediaCatalogItem {
+// ReadAdjacentNFO loads metadata for a root-relative media path without opening
+// the media file. It uses the same sidecar lookup as the media catalog.
+func ReadAdjacentNFO(root, relative string) NFOEvidence {
+	if !safeRelative(relative) {
+		return NFOEvidence{}
+	}
+	rootFile, err := openRoot(root)
+	if err != nil {
+		return NFOEvidence{}
+	}
+	defer rootFile.Close()
+	return adjacentNFO(rootFile, relative, ParseMediaIdentity(relative).Number)
+}
+
+func adjacentNFO(rootFile *os.File, relative, number string) NFOEvidence {
+	base := filepath.Base(relative)
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	names := []string{stem + ".nfo", stem + ".NFO"}
+	if strings.EqualFold(filepath.Ext(base), ".strm") && number != "" && !strings.EqualFold(number, stem) {
+		// The default organizer names generated NFOs after the work number.
+		names = append(names, number+".nfo", number+".NFO")
+	}
+	names = append(names, "movie.nfo", "movie.NFO")
+	for _, name := range names {
+		if raw, err := readMediaNFO(rootFile, filepath.Join(filepath.Dir(relative), name)); err == nil {
+			return ParseNFOEvidence(raw)
+		}
+	}
+	return NFOEvidence{}
+}
+
+func catalogItem(root catalogRoot, rootFile *os.File, relative, videoPath, filename string) MediaCatalogItem {
 	identity := ParseMediaIdentity(filename)
 	stem := strings.TrimSuffix(filepath.Base(filename), filepath.Ext(filename))
+	isSTRM := strings.EqualFold(filepath.Ext(filename), ".strm")
 	item := MediaCatalogItem{ID: root.key + ":" + relative, Root: root.key, RootLabel: root.label, Path: relative, Source: "local", Sources: []string{"local"}, IsLocal: true, LocalKnown: true, Number: identity.Number, Title: stem, Actors: []string{}}
 	dir := filepath.Dir(videoPath)
-	base := strings.TrimSuffix(filename, filepath.Ext(filename))
-	for _, name := range []string{base + ".nfo", base + ".NFO", "movie.nfo", "movie.NFO"} {
-		candidate := filepath.Join(dir, name)
-		info, err := os.Lstat(candidate)
-		if err != nil || !info.Mode().IsRegular() || info.Size() > maxNFOBytes {
-			continue
+	evidence := adjacentNFO(rootFile, filepath.FromSlash(relative), identity.Number)
+	if evidence.Valid {
+		if evidence.Number != "" {
+			item.Number = evidence.Number
 		}
-		raw, err := os.ReadFile(candidate)
-		if err != nil {
-			continue
+		if evidence.Title != "" {
+			item.Title = evidence.Title
 		}
-		evidence := ParseNFOEvidence(string(raw))
-		if evidence.Valid {
-			if evidence.Number != "" {
-				item.Number = evidence.Number
-			}
-			if evidence.Title != "" {
-				item.Title = evidence.Title
-			}
-			item.Maker, item.Actors, item.Date = evidence.Maker, evidence.Actors, evidence.ReleaseDate
-			if evidence.Images != nil {
-				for _, image := range evidence.Images {
-					if image.Role == "poster" {
-						item.CoverPath = filepath.ToSlash(filepath.Join(filepath.Dir(relative), image.Path))
-						break
-					}
+		item.Maker, item.Actors, item.Date = evidence.Maker, evidence.Actors, evidence.ReleaseDate
+		for _, image := range evidence.Images {
+			if image.Role == "poster" || (isSTRM && item.CoverPath == "" && image.Role == "backdrop") {
+				item.CoverPath = filepath.ToSlash(filepath.Join(filepath.Dir(relative), image.Path))
+				if image.Role == "poster" {
+					break
 				}
 			}
 		}
-		break
+	}
+	if item.CoverPath == "" && isSTRM {
+		for _, role := range []string{"poster", "cover", "landscape", "backdrop"} {
+			for _, ext := range []string{".jpg", ".jpeg", ".png", ".webp", ".gif"} {
+				name := stem + "-" + role + ext
+				if info, err := os.Lstat(filepath.Join(dir, name)); err == nil && info.Mode().IsRegular() {
+					item.CoverPath = filepath.ToSlash(filepath.Join(filepath.Dir(relative), name))
+					break
+				}
+			}
+			if item.CoverPath != "" {
+				break
+			}
+		}
 	}
 	if item.CoverPath == "" {
 		for _, name := range []string{"poster.jpg", "folder.jpg"} {

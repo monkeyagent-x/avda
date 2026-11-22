@@ -19,6 +19,7 @@ import (
 
 	"avda/internal/domain"
 	"avda/internal/metadata"
+	"avda/internal/workflowscan"
 )
 
 type Config struct {
@@ -259,14 +260,18 @@ func BuildWithMetadata(ctx context.Context, cfg Config, req Request, md metadata
 	singleFileSource := false
 	if info, statErr := os.Lstat(source); statErr == nil && info.Mode().IsRegular() {
 		singleFileSource = true
-		if req.IncludeSidecars && classify(filepath.Ext(source)) == "video" {
+		if classify(filepath.Ext(source)) == "video" {
 			scanSource = filepath.Dir(source)
-			singleVideoSource = true
-			singleFileSource = false
-		} else {
+			singleVideoSource = req.IncludeSidecars
+			singleFileSource = !singleVideoSource
+		}
+		if singleFileSource {
 			p.Warnings = append(p.Warnings, "单文件预览只包含选中文件；若需配套文件，请启用配套文件关联。")
 		}
 	}
+	singleVideoWithoutSidecars := singleFileSource && scanSource != source
+	selectedIsSTRM := strings.EqualFold(filepath.Ext(source), ".strm")
+	selectedStem := strings.TrimSuffix(filepath.Base(source), filepath.Ext(source))
 	scanRelative, err := filepath.Rel(root, scanSource)
 	if err != nil {
 		return p, errors.New("来源目录无法解析")
@@ -276,7 +281,7 @@ func BuildWithMetadata(ctx context.Context, cfg Config, req Request, md metadata
 	}
 	p.SourceDirectory = filepath.ToSlash(scanRelative)
 	p.SourceDirectoryPath = scanSource
-	if singleFileSource {
+	if singleFileSource && !singleVideoWithoutSidecars {
 		// A single-file preview is rooted at the file so the walk can validate
 		// exactly that input. Directory cleanup, however, must target its parent,
 		// never the video path itself.
@@ -297,11 +302,20 @@ func BuildWithMetadata(ctx context.Context, cfg Config, req Request, md metadata
 			return err
 		}
 		inside, _ := filepath.Rel(scanSource, path)
-		if singleVideoSource && d.IsDir() && path != scanSource {
+		if scanSource != source && d.IsDir() && path != scanSource {
 			return filepath.SkipDir
 		}
 		if inside != "." && len(strings.Split(inside, string(filepath.Separator))) > cfg.MaxDepth {
 			return errors.New("来源目录超过扫描深度限制")
+		}
+		if singleVideoWithoutSidecars && path != source && path != scanSource {
+			name := d.Name()
+			ext := filepath.Ext(name)
+			if !d.Type().IsRegular() || strings.EqualFold(ext, ".strm") == selectedIsSTRM ||
+				!strings.EqualFold(strings.TrimSuffix(name, ext), selectedStem) ||
+				(!isCatalogVideo(name) && !workflowscan.IsVideoPath(name)) {
+				return nil
+			}
 		}
 		if d.Type()&os.ModeSymlink != 0 {
 			return errors.New("来源包含符号链接，需人工处理")
@@ -310,7 +324,7 @@ func BuildWithMetadata(ctx context.Context, cfg Config, req Request, md metadata
 		if err != nil {
 			return errors.New("无法读取来源文件信息")
 		}
-		if path != source {
+		if path != source && !(singleVideoWithoutSidecars && path == scanSource) {
 			nodes++
 			if nodes > cfg.MaxFiles {
 				return errors.New("来源超过扫描条目数限制")
@@ -320,6 +334,9 @@ func BuildWithMetadata(ctx context.Context, cfg Config, req Request, md metadata
 			return nil
 		}
 		if !info.Mode().IsRegular() {
+			if singleVideoWithoutSidecars {
+				return nil
+			}
 			return errors.New("来源包含非常规文件")
 		}
 		if len(items) >= cfg.MaxFiles {
@@ -332,15 +349,38 @@ func BuildWithMetadata(ctx context.Context, cfg Config, req Request, md metadata
 		return p, err
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].rel < items[j].rel })
-	videos := []item{}
-	stems := map[string]bool{}
+	selectedVideo := filepath.ToSlash(req.SourcePath)
+	strmByStem := make(map[string]string)
 	for _, it := range items {
-		if it.kind == "video" {
-			videos = append(videos, it)
-			stems[strings.TrimSuffix(filepath.Base(it.rel), filepath.Ext(it.rel))] = true
+		if strings.EqualFold(filepath.Ext(it.rel), ".strm") {
+			key := mediaStemKey(it.rel)
+			if filepath.ToSlash(strmByStem[key]) != selectedVideo {
+				strmByStem[key] = it.rel
+			}
 		}
 	}
-	selectedVideo := filepath.ToSlash(req.SourcePath)
+	videos := []item{}
+	for _, it := range items {
+		if len(strmByStem) > 0 && !strings.EqualFold(filepath.Ext(it.rel), ".strm") &&
+			(isCatalogVideo(it.rel) || workflowscan.IsVideoPath(it.rel)) {
+			strm, clash := strmByStem[mediaStemKey(it.rel)]
+			if clash && (scanSource == source || filepath.ToSlash(it.rel) == selectedVideo || filepath.ToSlash(strm) == selectedVideo) {
+				p.Blockers = append(p.Blockers, "同一目录中存在同名 STRM 与实体视频，请先保留一种主媒体文件："+strm+" / "+it.rel)
+			}
+		}
+		if singleVideoWithoutSidecars && filepath.ToSlash(it.rel) != selectedVideo {
+			continue
+		}
+		if it.kind == "video" {
+			videos = append(videos, it)
+		}
+	}
+	if singleVideoWithoutSidecars {
+		if len(videos) != 1 {
+			return p, errors.New("selected video disappeared during preview")
+		}
+		items = videos
+	}
 	associatedVideo := make(map[string]string)
 	confirmedOwners := make(map[string]string, len(req.ConfirmedSidecars))
 	for _, confirmed := range req.ConfirmedSidecars {
@@ -398,7 +438,6 @@ func BuildWithMetadata(ctx context.Context, cfg Config, req Request, md metadata
 		}
 		items = filtered
 		videos = []item{*selected}
-		stems = map[string]bool{strings.TrimSuffix(filepath.Base(selected.rel), filepath.Ext(selected.rel)): true}
 	} else {
 		videoByPath := make(map[string]item, len(videos))
 		itemByPath := make(map[string]item, len(items))
@@ -425,7 +464,10 @@ func BuildWithMetadata(ctx context.Context, cfg Config, req Request, md metadata
 	if len(videos) == 0 {
 		p.Blockers = append(p.Blockers, "未发现支持的视频文件")
 	}
-	videoNames := map[string]string{}
+	sidecarStems := make(map[string]string, len(videos))
+	physicalStems := make(map[string]string, len(videos))
+	videoTargets := make(map[string]string, len(videos))
+	numberSTRMParts := len(videos) > 1 && (strings.Contains(output.FileTemplate, "<PART>") || strings.Contains(output.FileTemplate, "<PART:"))
 	for i, v := range videos {
 		stem, renderErr := renderOutputTemplate(output.FileTemplate, identity, title, req.Maker, req.ReleaseDate, req.Actors, output.ActorSeparator, i+1, len(videos) > 1)
 		if renderErr != nil {
@@ -435,7 +477,43 @@ func BuildWithMetadata(ctx context.Context, cfg Config, req Request, md metadata
 		if name == "_未知" || name == "" {
 			name = identity
 		}
-		videoNames[strings.TrimSuffix(filepath.Base(v.rel), filepath.Ext(v.rel))] = name
+		base := filepath.Base(v.rel)
+		ext := filepath.Ext(base)
+		if strings.EqualFold(ext, ".strm") {
+			sidecarStems[v.rel] = name
+		} else {
+			physicalStems[strings.TrimSuffix(base, ext)] = name
+		}
+	}
+	for _, v := range videos {
+		base := filepath.Base(v.rel)
+		ext := filepath.Ext(base)
+		isSTRM := strings.EqualFold(ext, ".strm")
+		name := sidecarStems[v.rel]
+		if !isSTRM {
+			name = physicalStems[strings.TrimSuffix(base, ext)]
+			sidecarStems[v.rel] = name
+		}
+		parsed := parseMediaIdentity(base, !isSTRM || !numberSTRMParts)
+		if parsed.Number != "" && metadata.NormalizeNumber(parsed.Number) != identity {
+			p.Blockers = append(p.Blockers, "文件名番号与本次作品编号不一致："+v.rel)
+		}
+		suffix := parsed.KnownSuffix
+		if parsed.UnknownSuffix != "" {
+			if req.UnknownVariantAction == "preserve" {
+				suffix = "-" + parsed.UnknownSuffix + suffix
+				p.Warnings = append(p.Warnings, "文件名含待核后缀；整理计划会保留该后缀，避免误删版本信息："+v.rel)
+			} else {
+				p.Warnings = append(p.Warnings, "你已确认整理时移除文件名待核后缀："+v.rel)
+			}
+		}
+		if suffix != "" {
+			name += component(suffix)
+		}
+		if isSTRM {
+			sidecarStems[v.rel] = name
+		}
+		videoTargets[v.rel] = name + strings.ToLower(ext)
 	}
 	if len(videos) > 1 {
 		p.Warnings = append(p.Warnings, "多个视频按文件名排序编号；需人工确认它们属于同一作品及分段顺序")
@@ -454,23 +532,7 @@ func BuildWithMetadata(ctx context.Context, cfg Config, req Request, md metadata
 		targetName := ""
 		switch it.kind {
 		case "video":
-			targetName = videoNames[stem] + strings.ToLower(ext)
-			parsed := ParseMediaIdentity(base)
-			if parsed.Number != "" && metadata.NormalizeNumber(parsed.Number) != identity {
-				p.Blockers = append(p.Blockers, "文件名番号与本次作品编号不一致："+it.rel)
-			}
-			suffix := parsed.KnownSuffix
-			if parsed.UnknownSuffix != "" {
-				if req.UnknownVariantAction == "preserve" {
-					suffix = "-" + parsed.UnknownSuffix + parsed.KnownSuffix
-					p.Warnings = append(p.Warnings, "文件名含待核后缀；整理计划会保留该后缀，避免误删版本信息："+it.rel)
-				} else {
-					p.Warnings = append(p.Warnings, "你已确认整理时移除文件名待核后缀："+it.rel)
-				}
-			}
-			if suffix != "" {
-				targetName = videoNames[stem] + component(suffix) + strings.ToLower(ext)
-			}
+			targetName = videoTargets[it.rel]
 		case "attachment":
 			if !req.IncludeSidecars {
 				p.Warnings = append(p.Warnings, "已有 NFO 默认留在来源目录；启用配套文件关联后才会按文件名匹配："+it.rel)
@@ -478,7 +540,7 @@ func BuildWithMetadata(ctx context.Context, cfg Config, req Request, md metadata
 			}
 			matched, ok := associatedSidecarOwner(it, videos, associatedVideo)
 			if ok {
-				targetName = videoNames[strings.TrimSuffix(filepath.Base(matched.rel), filepath.Ext(matched.rel))] + ".nfo"
+				targetName = sidecarStems[matched.rel] + ".nfo"
 				associatedVideo[it.rel] = matched.rel
 				if output.WriteNFO && filepath.Join(p.TargetDirectory, targetName) == nfoTarget {
 					if generatedNFOSource != nil {
@@ -505,7 +567,7 @@ func BuildWithMetadata(ctx context.Context, cfg Config, req Request, md metadata
 				if suffix == "" && !strings.EqualFold(stem, videoStem) {
 					suffix = "-" + component(stem)
 				}
-				targetName = videoNames[videoStem] + strings.TrimPrefix(component("x"+suffix+strings.ToLower(ext)), "x")
+				targetName = sidecarStems[matched.rel] + strings.TrimPrefix(component("x"+suffix+strings.ToLower(ext)), "x")
 				associatedVideo[it.rel] = matched.rel
 			} else {
 				p.Warnings = append(p.Warnings, "未能可靠关联到视频，字幕已留在来源目录："+it.rel)
@@ -520,9 +582,9 @@ func BuildWithMetadata(ctx context.Context, cfg Config, req Request, md metadata
 					suffix = imageStem
 				}
 				if suffix == imageStem || suffix == "" {
-					targetName = videoNames[videoStem] + strings.ToLower(ext)
+					targetName = sidecarStems[matched.rel] + strings.ToLower(ext)
 				} else {
-					targetName = videoNames[videoStem] + "-" + component(suffix) + strings.ToLower(ext)
+					targetName = sidecarStems[matched.rel] + "-" + component(suffix) + strings.ToLower(ext)
 				}
 				associatedVideo[it.rel] = matched.rel
 			} else {
@@ -735,9 +797,14 @@ func component(s string) string {
 	}
 	return s
 }
+func mediaStemKey(relative string) string {
+	base := filepath.Base(relative)
+	return filepath.Join(filepath.Dir(relative), strings.ToLower(strings.TrimSuffix(base, filepath.Ext(base))))
+}
+
 func classify(ext string) string {
 	switch strings.ToLower(ext) {
-	case ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".m4v", ".ts":
+	case ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".m4v", ".ts", ".strm":
 		return "video"
 	case ".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx":
 		return "subtitle"
@@ -751,7 +818,7 @@ func classify(ext string) string {
 
 var artworkRoles = map[string]bool{
 	"poster": true, "cover": true, "fanart": true, "backdrop": true,
-	"background": true, "folder": true,
+	"background": true, "folder": true, "landscape": true,
 }
 
 func sidecarOwner(sidecar item, videos []item) (item, bool) {

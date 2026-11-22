@@ -10,9 +10,13 @@ import (
 	"errors"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"avda/internal/integrations/javlibrary"
+	"avda/internal/integrations/mediaserver"
 )
 
 const credentialName = "integration_settings"
@@ -20,14 +24,35 @@ const credentialName = "integration_settings"
 var ErrInvalid = errors.New("invalid integration configuration")
 
 var validMediaServerProvider = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+var validMediaServerInstanceID = regexp.MustCompile(`^ms_[a-z0-9_-]{1,61}$`)
 
-const ProviderJellyfin = "jellyfin"
+func ValidMediaServerInstanceID(id string) bool {
+	return id == mediaserver.DefaultInstanceID || validMediaServerInstanceID.MatchString(id)
+}
+
+const (
+	ProviderJellyfin = "jellyfin"
+	ProviderEmby     = "emby"
+	MaxMediaServers = 16
+)
 
 type MediaServerConfig struct {
-	Provider string `json:"provider"`
-	URL      string `json:"url"`
-	APIKey   string `json:"api_key"`
-	UserID   string `json:"user_id"`
+	Provider    string                  `json:"provider"`
+	URL         string                  `json:"url"`
+	APIKey      string                  `json:"api_key"`
+	UserID      string                  `json:"user_id"`
+	PathMapping mediaserver.PathMapping `json:"path_mapping"`
+}
+
+func (c MediaServerConfig) RuntimeConfig() mediaserver.Config {
+	return mediaserver.Config{Provider: c.Provider, URL: c.URL, APIKey: c.APIKey, UserID: c.UserID, PathMapping: c.PathMapping}
+}
+
+type MediaServerInstance struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Enabled bool   `json:"enabled"`
+	MediaServerConfig
 }
 
 type Config struct {
@@ -42,6 +67,7 @@ type Config struct {
 		UserID string `json:"user_id"`
 	} `json:"jellyfin"`
 	MediaServer MediaServerConfig `json:"media_server,omitempty"`
+	MediaServers []MediaServerInstance `json:"media_servers,omitzero"`
 	MetaTube    struct {
 		URL   string `json:"url"`
 		Token string `json:"token"`
@@ -65,14 +91,45 @@ func DefaultsFromEnv(getenv func(string) string) Config {
 	return Normalize(c)
 }
 
-// Normalize folds the legacy Jellyfin-only settings into the generic media
-// server settings. The legacy fields remain mirrored for old callers and old
-// encrypted configuration blobs.
+// Normalize migrates legacy settings and mirrors the default instance for
+// legacy callers. An explicit instance list takes precedence over legacy fields.
 func Normalize(c Config) Config {
-	c.MediaServer.Provider = strings.ToLower(strings.TrimSpace(c.MediaServer.Provider))
-	if c.MediaServer.Provider == "" {
-		c.MediaServer = MediaServerConfig{Provider: ProviderJellyfin, URL: c.Jellyfin.URL, APIKey: c.Jellyfin.APIKey, UserID: c.Jellyfin.UserID}
+	if c.MediaServers == nil {
+		c.MediaServer = c.MediaServer.normalized()
+		if c.MediaServer.Provider == "" {
+			c.MediaServer.Provider = ProviderJellyfin
+			if c.MediaServer.URL == "" && c.MediaServer.APIKey == "" && c.MediaServer.UserID == "" {
+				c.MediaServer.URL = c.Jellyfin.URL
+				c.MediaServer.APIKey = c.Jellyfin.APIKey
+				c.MediaServer.UserID = c.Jellyfin.UserID
+			}
+		}
+		if c.MediaServer.URL != "" || c.MediaServer.APIKey != "" || c.MediaServer.UserID != "" || c.MediaServer.PathMapping != (mediaserver.PathMapping{}) {
+			c.MediaServers = []MediaServerInstance{{
+				ID:                mediaserver.DefaultInstanceID,
+				Name:              c.MediaServer.Provider,
+				Enabled:           true,
+				MediaServerConfig: c.MediaServer,
+			}}
+		}
+	} else {
+		c.MediaServer = MediaServerConfig{Provider: ProviderJellyfin}
+		cloned := false
+		for i, instance := range c.MediaServers {
+			normalized := instance.MediaServerConfig.normalized()
+			if normalized != instance.MediaServerConfig {
+				if !cloned {
+					c.MediaServers = slices.Clone(c.MediaServers)
+					cloned = true
+				}
+				c.MediaServers[i].MediaServerConfig = normalized
+			}
+			if instance.ID == mediaserver.DefaultInstanceID {
+				c.MediaServer = normalized
+			}
+		}
 	}
+	c.Jellyfin.URL, c.Jellyfin.APIKey, c.Jellyfin.UserID = "", "", ""
 	if c.MediaServer.Provider == ProviderJellyfin {
 		c.Jellyfin.URL = c.MediaServer.URL
 		c.Jellyfin.APIKey = c.MediaServer.APIKey
@@ -81,15 +138,48 @@ func Normalize(c Config) Config {
 	return c
 }
 
+func (c MediaServerConfig) normalized() MediaServerConfig {
+	c.Provider = strings.ToLower(strings.TrimSpace(c.Provider))
+	c.PathMapping = c.PathMapping.Normalize()
+	return c
+}
+
+func (c Config) MediaServerInstances() []mediaserver.InstanceConfig {
+	c = Normalize(c)
+	instances := make([]mediaserver.InstanceConfig, len(c.MediaServers))
+	for i, instance := range c.MediaServers {
+		instances[i] = mediaserver.InstanceConfig{
+			ID:         instance.ID,
+			Name:       instance.Name,
+			Enabled:    instance.Enabled,
+			Connection: instance.RuntimeConfig(),
+		}
+	}
+	return instances
+}
+
 func Validate(c Config) error {
 	c = Normalize(c)
-	if c.MediaServer.Provider != "" && !validMediaServerProvider.MatchString(c.MediaServer.Provider) {
+	if len(c.MediaServers) > MaxMediaServers || !c.MediaServer.valid() {
 		return ErrInvalid
 	}
-	if len(c.Notion.Token) > 2048 || len(c.MediaServer.APIKey) > 4096 || len(c.MetaTube.Token) > 4096 || len(c.JavLibrary.Cookie) > 64<<10 {
+	ids := make(map[string]struct{}, len(c.MediaServers))
+	for _, instance := range c.MediaServers {
+		if !ValidMediaServerInstanceID(instance.ID) {
+			return ErrInvalid
+		}
+		if _, exists := ids[instance.ID]; exists {
+			return ErrInvalid
+		}
+		ids[instance.ID] = struct{}{}
+		if strings.TrimSpace(instance.Name) == "" || utf8.RuneCountInString(instance.Name) > 64 || strings.ContainsFunc(instance.Name, unicode.IsControl) || !instance.MediaServerConfig.valid() {
+			return ErrInvalid
+		}
+	}
+	if len(c.Notion.Token) > 2048 || len(c.MetaTube.Token) > 4096 || len(c.JavLibrary.Cookie) > 64<<10 {
 		return ErrInvalid
 	}
-	for _, s := range []string{c.Notion.Token, c.MediaServer.APIKey, c.MetaTube.Token, c.JavLibrary.Cookie} {
+	for _, s := range []string{c.Notion.Token, c.MetaTube.Token, c.JavLibrary.Cookie} {
 		if strings.ContainsAny(s, "\r\n\x00") {
 			return ErrInvalid
 		}
@@ -100,6 +190,11 @@ func Validate(c Config) error {
 		}
 	}
 	return nil
+}
+
+func (c MediaServerConfig) valid() bool {
+	return validMediaServerProvider.MatchString(c.Provider) && c.PathMapping.Valid() &&
+		len(c.APIKey) <= 4096 && !strings.ContainsAny(c.APIKey, "\r\n\x00")
 }
 
 // Encrypt returns an opaque, versioned AES-GCM blob. The key must be the

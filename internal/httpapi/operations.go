@@ -302,7 +302,7 @@ func sidecarReferenceInSource(sourcePath, sidecarPath, videoPath string) bool {
 		return false
 	}
 	switch strings.ToLower(path.Ext(sourcePath)) {
-	case ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".m4v", ".ts":
+	case ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".m4v", ".ts", ".strm":
 		return videoPath == sourcePath && path.Dir(sidecarPath) == path.Dir(videoPath)
 	default:
 		within := func(candidate string) bool {

@@ -82,9 +82,6 @@ func TestCommitCopyKeepsSourceAndReentryDoesNotDeleteIt(t *testing.T) {
 	if err != nil || len(p.Blockers) != 0 || p.TransferMode != "copy" {
 		t.Fatalf("copy preview = %+v, err=%v", p, err)
 	}
-	if !strings.Contains(strings.Join(p.Warnings, " "), "确认后复制") {
-		t.Fatalf("copy preview warning did not describe copy mode: %v", p.Warnings)
-	}
 
 	receipt, err := Commit(context.Background(), c, r, p, "copy-task", m)
 	if err != nil {

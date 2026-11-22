@@ -10,7 +10,7 @@ const rootLabel = (root: MediaRoot, capabilities: Capabilities | null) => root =
   ? "媒体库文件目录"
   : `导入目录 · ${capabilities?.import_directories?.find((item) => item.id === root)?.label || "默认目录"}`;
 const kindLabels: Record<MediaDirectoryEntry["kind"], string> = {
-  directory: "目录", image: "图片", nfo: "NFO", video: "视频", subtitle: "字幕", strm: "STRM 引用", file: "文件",
+  directory: "目录", image: "图片", nfo: "NFO", video: "视频", subtitle: "字幕", strm: "网盘 STRM 索引", file: "文件",
 };
 
 function formatSize(size: number) {
@@ -313,6 +313,7 @@ export default function MediaBrowserPage({ capabilities, onOpenWork, initialRoot
           : previewError ? <div className="preview-state" role="alert"><p>{previewError}</p><Button type="button" onClick={() => setPreviewAttempt((value) => value + 1)}>重试</Button></div>
             : previewLoading ? <p className="preview-state" role="status" aria-busy="true">正在读取预览…</p>
               : selected?.entry.kind === "strm" && strmReference ? <div className="media-text-preview">
+                <p>整理时只处理本地索引和关联文件，视频本体仍保留在网盘。</p>
                 <p className="preview-state" role={strmReference.valid ? "status" : "alert"}>{strmReference.valid ? "引用格式有效。AVDA 只读取本地文件，没有访问远端地址。" : strmReference.warning || "引用格式无效；请检查本地文件内容。"}</p>
                 {strmReference.target && <p><strong>引用目标</strong><code className="media-strm-target">{strmReference.target}</code></p>}
                 <pre className="nfo-source">{strmReference.content}</pre>

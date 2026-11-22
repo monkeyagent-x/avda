@@ -24,6 +24,7 @@ import (
 	"avda/internal/httpapi"
 	"avda/internal/imagecache"
 	"avda/internal/integrationconfig"
+	"avda/internal/integrations/emby"
 	"avda/internal/integrations/javdb"
 	"avda/internal/integrations/javdb/chromium"
 	"avda/internal/integrations/javlibrary"
@@ -310,16 +311,16 @@ func run() error {
 	}); err != nil {
 		return err
 	}
-	mediaServerRuntime, err := mediaserver.NewRuntime(mediaServerRegistry, mediaserver.Config{
-		Provider: configuredIntegrations.MediaServer.Provider,
-		URL:      configuredIntegrations.MediaServer.URL,
-		APIKey:   configuredIntegrations.MediaServer.APIKey,
-		UserID:   configuredIntegrations.MediaServer.UserID,
-	})
+	if err = mediaServerRegistry.Register(integrationconfig.ProviderEmby, func(config mediaserver.Config) (mediaserver.Adapter, error) {
+		return emby.New(emby.Config{URL: config.URL, APIKey: config.APIKey, UserID: config.UserID})
+	}); err != nil {
+		return err
+	}
+	mediaServers, err := mediaserver.NewFleet(mediaServerRegistry, configuredIntegrations.MediaServerInstances())
 	if err != nil {
 		return err
 	}
-	defer mediaServerRuntime.Close()
+	defer mediaServers.Close()
 	dataSourceID := configuredIntegrations.Notion.DataSourceID
 	dataSourcePreference, preferenceErr := st.IntegrationPreference("notion_data_source_id")
 	if preferenceErr == nil && configuredIntegrations.Notion.Token != "" {
@@ -459,7 +460,7 @@ func run() error {
 	imageCache.Configure(imagecache.PolicyFromSettings(appSettings.ImageCache))
 	go imageCache.Run(runtimeCtx)
 	subtitleProvider := subtitlecat.NewClient(nil)
-	workflowProcessor := workflowprocessor.NewWithJavLibraryAndSubtitles(st, coordinator, fileConfig, notionManager, mediaServerRuntime, javdbManager, javlibraryManager, subtitleProvider)
+	workflowProcessor := workflowprocessor.NewWithJavLibraryAndSubtitles(st, coordinator, fileConfig, notionManager, mediaServers, javdbManager, javlibraryManager, subtitleProvider)
 	workflowScheduler := workflowruntime.NewScheduler(st, fileConfig.ImportRoot, workflowProcessor)
 	workflowDone := make(chan error, 1)
 	go func() { workflowDone <- workflowScheduler.Run(runtimeCtx) }()
@@ -468,7 +469,7 @@ func run() error {
 	releasePoller.SetWorkflowDispatcher(workflowScheduler)
 	releaseDone := make(chan error, 1)
 	go func() { releaseDone <- releasePoller.Run(runtimeCtx) }()
-	handler := httpapi.New(st, httpapi.Options{FileConfig: fileConfig, AdminToken: token, Static: webui.Handler(), Metadata: metadataHandler, MetadataRuntime: metadataRuntime, MediaServer: mediaServerRuntime, ConfigureMediaServer: mediaServerRuntime, LocalSearchRoots: []string{fileConfig.ImportRoot, fileConfig.LibraryRoot}, LocalSearchRootLabels: []string{"导入目录", "媒体库"}, JavDB: javdbManager, JavDBEncryptionKey: javdbEncryptionKey, Aria2EncryptionKey: aria2EncryptionKey, JavDBPersistenceAvailable: len(javdbEncryptionKey) == 32, JavDBCredentialStored: credentialStored, JavDBCredentialRestoreFailed: credentialRestoreFailed, JavDBBrowserFactory: javdbBrowserFactory, JavDBBrowserBackend: browserMode, JavDBBrowserSession: startupBrowser, JavDBBrowserRestoreFailed: browserRestoreFailed, JavDBBrowserClearProfile: javdbBrowserClearProfile, Notion: notionManager, JavLibrary: javlibraryManager, Subtitles: subtitleProvider, Magnets: magnets.NewClient(nil), ImageCache: imageCache, IntegrationConfig: configuredIntegrations, IntegrationConfigPersistenceAvailable: len(javdbEncryptionKey) == 32, WorkflowScanTrigger: workflowScheduler, WorkflowCandidateResumer: workflowScheduler, ReleaseWatch: releasePoller})
+	handler := httpapi.New(st, httpapi.Options{FileConfig: fileConfig, AdminToken: token, Static: webui.Handler(), Metadata: metadataHandler, MetadataRuntime: metadataRuntime, MediaServer: mediaServers, LocalSearchRoots: []string{fileConfig.ImportRoot, fileConfig.LibraryRoot}, LocalSearchRootLabels: []string{"导入目录", "媒体库"}, JavDB: javdbManager, JavDBEncryptionKey: javdbEncryptionKey, Aria2EncryptionKey: aria2EncryptionKey, JavDBPersistenceAvailable: len(javdbEncryptionKey) == 32, JavDBCredentialStored: credentialStored, JavDBCredentialRestoreFailed: credentialRestoreFailed, JavDBBrowserFactory: javdbBrowserFactory, JavDBBrowserBackend: browserMode, JavDBBrowserSession: startupBrowser, JavDBBrowserRestoreFailed: browserRestoreFailed, JavDBBrowserClearProfile: javdbBrowserClearProfile, Notion: notionManager, JavLibrary: javlibraryManager, Subtitles: subtitleProvider, Magnets: magnets.NewClient(nil), ImageCache: imageCache, IntegrationConfig: configuredIntegrations, IntegrationConfigPersistenceAvailable: len(javdbEncryptionKey) == 32, WorkflowScanTrigger: workflowScheduler, WorkflowCandidateResumer: workflowScheduler, ReleaseWatch: releasePoller})
 	handler = mountAtBasePath(os.Getenv("AVDA_BASE_PATH"), handler)
 	server := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx }, IdleTimeout: 60 * time.Second}

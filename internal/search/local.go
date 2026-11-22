@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"avda/internal/files"
 )
 
 const localSearchEntryLimit = 50000
@@ -17,7 +19,7 @@ const localSearchEntryLimit = 50000
 var localVideoExtensions = map[string]struct{}{
 	".avi": {}, ".flv": {}, ".iso": {}, ".m2ts": {}, ".m4v": {},
 	".mkv": {}, ".mov": {}, ".mp4": {}, ".mpeg": {}, ".mpg": {},
-	".ogv": {}, ".ts": {}, ".vob": {}, ".webm": {}, ".wmv": {},
+	".ogv": {}, ".strm": {}, ".ts": {}, ".vob": {}, ".webm": {}, ".wmv": {},
 }
 
 type localSearchRoot struct {
@@ -123,7 +125,7 @@ func (a *localAdapter) Search(ctx context.Context, query string, limit int) ([]I
 			if visited > localSearchEntryLimit {
 				return errLocalSearchLimit
 			}
-			if entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 {
+			if !entry.Type().IsRegular() {
 				return nil
 			}
 			if _, supported := localVideoExtensions[strings.ToLower(filepath.Ext(entry.Name()))]; !supported {
@@ -152,10 +154,14 @@ func (a *localAdapter) Search(ctx context.Context, query string, limit int) ([]I
 			}
 			digest := sha256.Sum256([]byte(canonical))
 			relativePath := filepath.ToSlash(relative)
-			candidates = append(candidates, localCandidate{
+			candidate := localCandidate{
 				item:  Item{ID: "local-" + hex.EncodeToString(digest[:12]), Title: title, Kind: "本地视频", Summary: cleanDisplayText(relativePath), RootLabel: cleanDisplayText(root.label), RootKey: root.key, SourcePath: cleanDisplayText(relativePath)},
 				score: score, path: strings.ToLower(relative),
-			})
+			}
+			if strings.EqualFold(filepath.Ext(base), ".strm") {
+				candidate.nfoRoot, candidate.nfoRelative = resolved, relative
+			}
+			candidates = append(candidates, candidate)
 			return nil
 		})
 		if walkErr == nil || errors.Is(walkErr, errLocalSearchLimit) {
@@ -185,15 +191,33 @@ func (a *localAdapter) Search(ctx context.Context, query string, limit int) ([]I
 	}
 	items := make([]Item, 0, len(candidates))
 	for _, candidate := range candidates {
+		if candidate.nfoRoot != "" {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			nfo := files.ReadAdjacentNFO(candidate.nfoRoot, candidate.nfoRelative)
+			if nfo.Valid {
+				if nfo.Title != "" {
+					candidate.item.Title = cleanDisplayText(nfo.Title)
+				}
+				candidate.item.Number = cleanDisplayText(nfo.Number)
+				candidate.item.Date = cleanDisplayText(nfo.ReleaseDate)
+				candidate.item.Studio = cleanDisplayText(nfo.Maker)
+				for _, actor := range nfo.Actors {
+					candidate.item.Actors = append(candidate.item.Actors, cleanDisplayText(actor))
+				}
+			}
+		}
 		items = append(items, candidate.item)
 	}
 	return items, nil
 }
 
 type localCandidate struct {
-	item  Item
-	score int
-	path  string
+	item                 Item
+	score                int
+	path                 string
+	nfoRoot, nfoRelative string
 }
 
 var errLocalSearchLimit = errors.New("local search entry limit reached")

@@ -41,7 +41,7 @@ func TestSchedulerUsesPersistedImportRootsWhenActiveCacheIsStale(t *testing.T) {
 func TestManualScanDeduplicatesAndResumesConfirmation(t *testing.T) {
 	st := openTestStore(t)
 	importRoot := t.TempDir()
-	if err := os.WriteFile(filepath.Join(importRoot, "ABP-123.mkv"), []byte("media"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(importRoot, "ABP-123.strm"), []byte("https://media.example.invalid/stream\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	workflow, err := st.CreateWorkflow(store.Workflow{
@@ -62,7 +62,7 @@ func TestManualScanDeduplicatesAndResumesConfirmation(t *testing.T) {
 		if wf.Version != run.WorkflowVersion {
 			return fmt.Errorf("workflow version %d does not match run version %d", wf.Version, run.WorkflowVersion)
 		}
-		if candidate.Path != "ABP-123.mkv" || item.SourcePath != candidate.Path {
+		if candidate.Path != "ABP-123.strm" || item.SourcePath != candidate.Path {
 			return fmt.Errorf("candidate path mismatch: %q / %q", candidate.Path, item.SourcePath)
 		}
 		switch item.Status {
@@ -78,64 +78,61 @@ func TestManualScanDeduplicatesAndResumesConfirmation(t *testing.T) {
 		}
 	})
 
-	run1 := createManualRun(t, st, workflow.ID)
-	scheduler1 := NewScheduler(st, importRoot, processor)
-	if err = scheduler1.TriggerWorkflowScan(context.Background(), workflow, run1); err != nil {
+	run := createManualRun(t, st, workflow.ID)
+	scheduler := NewScheduler(st, importRoot, processor)
+	if err = scheduler.processRun(context.Background(), run); err != nil {
 		t.Fatal(err)
 	}
-	cancel1, done1 := startScheduler(t, scheduler1)
-	waitForRunStatus(t, st, run1.ID, "succeeded")
-	stopScheduler(t, cancel1, done1)
-
-	run2 := createManualRun(t, st, workflow.ID)
-	scheduler2 := NewScheduler(st, importRoot, processor)
-	if err = scheduler2.TriggerWorkflowScan(context.Background(), workflow, run2); err != nil {
+	if observed, err := st.ListWorkflowCandidates(run.ID); err != nil || len(observed) != 0 {
+		t.Fatalf("first STRM observation created candidates=%+v err=%v", observed, err)
+	}
+	if err = scheduler.TriggerWorkflowScan(context.Background(), workflow, run); err != nil {
 		t.Fatal(err)
 	}
-	cancel2, done2 := startScheduler(t, scheduler2)
-	waitForCandidateStatus(t, st, run2.ID, "needs_confirmation")
-	pausedRun, err := st.GetWorkflowRun(run2.ID)
+	cancel, done := startScheduler(t, scheduler)
+	waitForCandidateStatus(t, st, run.ID, "needs_confirmation")
+	pausedRun, err := st.GetWorkflowRun(run.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if pausedRun.Status != "running" {
 		t.Fatalf("run awaiting confirmation = %q, want running", pausedRun.Status)
 	}
-	stopScheduler(t, cancel2, done2)
-	items, err := st.ListWorkflowCandidates(run2.ID)
+	stopScheduler(t, cancel, done)
+	items, err := st.ListWorkflowCandidates(run.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(items) != 1 || calls.Load() != 1 {
-		t.Fatalf("run 2 candidates=%+v processor calls=%d, want one candidate and one call", items, calls.Load())
+		t.Fatalf("scan candidates=%+v processor calls=%d, want one candidate and one call", items, calls.Load())
 	}
 
-	run3 := createManualRun(t, st, workflow.ID)
-	scheduler3 := NewScheduler(st, importRoot, processor)
-	if err = scheduler3.TriggerWorkflowScan(context.Background(), workflow, run3); err != nil {
+	duplicateRun := createManualRun(t, st, workflow.ID)
+	duplicateScheduler := NewScheduler(st, importRoot, processor)
+	if err = duplicateScheduler.TriggerWorkflowScan(context.Background(), workflow, duplicateRun); err != nil {
 		t.Fatal(err)
 	}
-	cancel3, done3 := startScheduler(t, scheduler3)
-	waitForRunStatus(t, st, run3.ID, "succeeded")
-	stopScheduler(t, cancel3, done3)
-	thirdItems, err := st.ListWorkflowCandidates(run3.ID)
+	duplicateCancel, duplicateDone := startScheduler(t, duplicateScheduler)
+	waitForRunStatus(t, st, duplicateRun.ID, "succeeded")
+	stopScheduler(t, duplicateCancel, duplicateDone)
+	duplicateItems, err := st.ListWorkflowCandidates(duplicateRun.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(thirdItems) != 0 || calls.Load() != 1 {
-		t.Fatalf("duplicate scan created/reprocessed a candidate: rows=%+v calls=%d", thirdItems, calls.Load())
+	if len(duplicateItems) != 0 || calls.Load() != 1 {
+		t.Fatalf("duplicate scan created/reprocessed a candidate: rows=%+v calls=%d", duplicateItems, calls.Load())
 	}
 
 	if err = st.UpdateWorkflowCandidate(items[0].ID, "pending", "metadata", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	scheduler4 := NewScheduler(st, importRoot, processor)
-	cancel4, done4 := startScheduler(t, scheduler4)
-	if err = scheduler4.ResumeCandidate(context.Background(), run2.ID, items[0].ID); err != nil {
+	resumeScheduler := NewScheduler(st, importRoot, processor)
+	resumeCancel, resumeDone := startScheduler(t, resumeScheduler)
+	if err = resumeScheduler.ResumeCandidate(context.Background(), run.ID, items[0].ID); err != nil {
 		t.Fatal(err)
 	}
-	waitForRunStatus(t, st, run2.ID, "succeeded")
-	stopScheduler(t, cancel4, done4)
+	waitForRunStatus(t, st, run.ID, "succeeded")
+	stopScheduler(t, resumeCancel, resumeDone)
 	resumed, err := st.GetWorkflowCandidate(items[0].ID)
 	if err != nil {
 		t.Fatal(err)
@@ -143,7 +140,7 @@ func TestManualScanDeduplicatesAndResumesConfirmation(t *testing.T) {
 	if resumed.Status != "succeeded" || calls.Load() != 2 {
 		t.Fatalf("resumed candidate=%+v processor calls=%d, want succeeded and 2 calls", resumed, calls.Load())
 	}
-	finishedRun, err := st.GetWorkflowRun(run2.ID)
+	finishedRun, err := st.GetWorkflowRun(run.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,6 +318,7 @@ func TestStartupRecoversUnfinishedRun(t *testing.T) {
 	item, _, err := st.CreateWorkflowCandidate(run.ID, workflowscan.Candidate{
 		Observation: workflowscan.Observation{Path: "ABP-456.mkv", Size: info.Size(), ModTime: info.ModTime()},
 		JAVNumber:   "ABP-456",
+		RootID:      domain.ImportRootID(importRoot),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -338,6 +336,13 @@ func TestStartupRecoversUnfinishedRun(t *testing.T) {
 		return st.UpdateWorkflowCandidate(persisted.ID, "succeeded", persisted.CurrentStep, persisted.OperationID, "")
 	})
 	scheduler := NewScheduler(st, importRoot, processor)
+	seenAt := time.Now().Add(-time.Minute)
+	if err = st.ReplaceWorkflowScanObservations(workflow.ID, []workflowscan.Observation{{
+		Path: domain.ImportRootID(importRoot) + "/ABP-456.mkv", Size: info.Size(), ModTime: info.ModTime(),
+		FirstSeenAt: seenAt, LastSeenAt: seenAt,
+	}}); err != nil {
+		t.Fatal(err)
+	}
 	cancel, done := startScheduler(t, scheduler)
 	waitForRunStatus(t, st, run.ID, "succeeded")
 	stopScheduler(t, cancel, done)
