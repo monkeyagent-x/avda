@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { newID } from "./shared";
 import { toast } from "sonner";
 import { Button, Checkbox, Input, Select } from "./ui";
 import { AppIcon } from "./AppIcon";
@@ -215,11 +216,6 @@ const metadataAdapterOptions: { id: Adapter; label: string }[] = [
   { id: "dmm", label: "DMM/FANZA" },
   { id: "r18dev", label: "R18.dev" },
 ];
-
-function newID(prefix: string) {
-  const randomID = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  return `${prefix}-${randomID}`;
-}
 
 function defaultDraft(): WorkflowDraft {
   return {

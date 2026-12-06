@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent, type MouseEvent, type WheelEvent } from "react";
+import { errorMessage } from "./shared";
 import { Button } from "./ui";
 import type { JavDBCheckStatus, JavDBSessionStatus } from "./api";
 
@@ -83,11 +84,6 @@ const specialKeys = new Set([
   "Insert",
   "CapsLock",
 ]);
-
-function errorMessage(error: unknown): string {
-  if (error instanceof Error && error.message.trim()) return error.message;
-  return "操作失败，请稍后重试。";
-}
 
 function isPrintableKey(key: string): boolean {
   return key !== "Unidentified" && Array.from(key).length === 1;

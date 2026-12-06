@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { formatBytes } from "./shared";
 import { request, type ActorDirectoryAuditGroup, type ActorDirectoryAuditTask, type ActorDirectoryWorkPreview } from "./api";
 import { AppIcon } from "./AppIcon";
 import { Button, Checkbox, Input } from "./ui";
@@ -21,18 +22,6 @@ const groupStatusLabels: Record<ActorDirectoryAuditGroup["state"], string> = {
   cancelled: "已取消",
   failed: "执行失败",
 };
-
-function formatBytes(value: number) {
-  if (!Number.isFinite(value) || value < 0) return "—";
-  if (value < 1024) return `${value} B`;
-  const units = ["KB", "MB", "GB", "TB"];
-  let amount = value;
-  for (const unit of units) {
-    amount /= 1024;
-    if (amount < 1024 || unit === "TB") return `${amount.toFixed(amount >= 10 ? 0 : 1)} ${unit}`;
-  }
-  return "—";
-}
 
 function fileStatus(action: string) {
   if (action === "move") return "将移动";

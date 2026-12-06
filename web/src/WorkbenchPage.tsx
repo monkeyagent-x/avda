@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { safeCoverURL } from "./shared";
 import { type WorkbenchItem, type WorkbenchSnapshot } from "./api";
 import { Button } from "./ui";
 import { AppIcon, type AppIconName } from "./AppIcon";
@@ -65,16 +66,6 @@ function ArrowIcon({ diagonal = true }: { diagonal?: boolean }) {
       {diagonal ? <><path d="M4 12 12 4" /><path d="M5 4h7v7" /></> : <><path d="M3 8h9" /><path d="m8 4 4 4-4 4" /></>}
     </svg>
   );
-}
-
-function safeCoverURL(value?: string) {
-  if (!value) return "";
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" && !url.username && !url.password ? url.href : "";
-  } catch {
-    return "";
-  }
 }
 
 function ItemStep({ item }: { item: WorkbenchItem }) {

@@ -97,19 +97,9 @@ func WorkflowScanFingerprint(relativePath string, size int64, modTime time.Time)
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// LoadWorkflowScanObservations reads the last completed scan snapshot as a
-// map keyed by normalized root-relative path.
-func (s *Store) LoadWorkflowScanObservations(workflowID string) (map[string]workflowscan.Observation, error) {
-	if !validWorkflowID(workflowID) {
-		return nil, fmt.Errorf("%w: invalid workflow id", ErrInvalidWorkflow)
-	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
+func loadScanObservationsTx(tx *sql.Tx, workflowID string) (map[string]workflowscan.Observation, error) {
 	var exists int
-	if err = tx.QueryRow("SELECT 1 FROM workflows WHERE id=?", workflowID).Scan(&exists); err != nil {
+	if err := tx.QueryRow("SELECT 1 FROM workflows WHERE id=?", workflowID).Scan(&exists); err != nil {
 		return nil, err
 	}
 	rows, err := tx.Query(`SELECT path,size,mtime,first_seen_at,last_seen_at
@@ -117,44 +107,41 @@ func (s *Store) LoadWorkflowScanObservations(workflowID string) (map[string]work
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	observations := make(map[string]workflowscan.Observation)
 	for rows.Next() {
 		var item workflowscan.Observation
 		var modTime int64
 		var firstSeenAt, lastSeenAt string
 		if err = rows.Scan(&item.Path, &item.Size, &modTime, &firstSeenAt, &lastSeenAt); err != nil {
-			rows.Close()
 			return nil, err
 		}
 		item.ModTime = time.Unix(0, modTime).UTC()
 		if item.FirstSeenAt, err = time.Parse(time.RFC3339Nano, firstSeenAt); err != nil {
-			rows.Close()
 			return nil, fmt.Errorf("decode workflow observation first_seen_at: %w", err)
 		}
 		if item.LastSeenAt, err = time.Parse(time.RFC3339Nano, lastSeenAt); err != nil {
-			rows.Close()
 			return nil, fmt.Errorf("decode workflow observation last_seen_at: %w", err)
 		}
-		item.FirstSeenAt = item.FirstSeenAt.UTC()
-		item.LastSeenAt = item.LastSeenAt.UTC()
+		item.FirstSeenAt, item.LastSeenAt = item.FirstSeenAt.UTC(), item.LastSeenAt.UTC()
 		observations[item.Path] = item
 	}
-	if err = rows.Err(); err != nil {
-		rows.Close()
-		return nil, err
-	}
-	if err = rows.Close(); err != nil {
-		return nil, err
-	}
-	if err = tx.Commit(); err != nil {
-		return nil, err
-	}
-	return observations, nil
+	return observations, rows.Err()
 }
 
-// ReplaceWorkflowScanObservations atomically replaces the prior complete scan
-// snapshot. Callers should use it only when workflowscan.Result.Complete is
-// true. A matching path, size, and mtime retains its original first-seen time.
+func (s *Store) LoadWorkflowScanObservations(workflowID string) (map[string]workflowscan.Observation, error) {
+	if !validWorkflowID(workflowID) {
+		return nil, fmt.Errorf("%w: invalid workflow id", ErrInvalidWorkflow)
+	}
+	var observations map[string]workflowscan.Observation
+	err := s.withTx(func(tx *sql.Tx) error {
+		var err error
+		observations, err = loadScanObservationsTx(tx, workflowID)
+		return err
+	})
+	return observations, err
+}
+
 func (s *Store) ReplaceWorkflowScanObservations(workflowID string, input []workflowscan.Observation) error {
 	if !validWorkflowID(workflowID) {
 		return fmt.Errorf("%w: invalid workflow id", ErrInvalidWorkflow)
@@ -174,77 +161,38 @@ func (s *Store) ReplaceWorkflowScanObservations(workflowID string, input []workf
 		}
 		seen[cleaned] = struct{}{}
 		item.Path = cleaned
-		item.ModTime = item.ModTime.UTC()
-		item.FirstSeenAt = item.FirstSeenAt.UTC()
-		item.LastSeenAt = item.LastSeenAt.UTC()
+		item.ModTime, item.FirstSeenAt, item.LastSeenAt = item.ModTime.UTC(), item.FirstSeenAt.UTC(), item.LastSeenAt.UTC()
 		items[i] = item
 	}
-
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var exists int
-	if err = tx.QueryRow("SELECT 1 FROM workflows WHERE id=?", workflowID).Scan(&exists); err != nil {
-		return err
-	}
-	prior := make(map[string]workflowscan.Observation)
-	rows, err := tx.Query(`SELECT path,size,mtime,first_seen_at,last_seen_at
-		FROM workflow_scan_observations WHERE workflow_id=?`, workflowID)
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		var item workflowscan.Observation
-		var modTime int64
-		var firstSeenAt, lastSeenAt string
-		if err = rows.Scan(&item.Path, &item.Size, &modTime, &firstSeenAt, &lastSeenAt); err != nil {
-			rows.Close()
-			return err
-		}
-		item.ModTime = time.Unix(0, modTime).UTC()
-		if item.FirstSeenAt, err = time.Parse(time.RFC3339Nano, firstSeenAt); err != nil {
-			rows.Close()
-			return fmt.Errorf("decode workflow observation first_seen_at: %w", err)
-		}
-		if item.LastSeenAt, err = time.Parse(time.RFC3339Nano, lastSeenAt); err != nil {
-			rows.Close()
-			return fmt.Errorf("decode workflow observation last_seen_at: %w", err)
-		}
-		prior[item.Path] = item
-	}
-	if err = rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	if err = rows.Close(); err != nil {
-		return err
-	}
-	if _, err = tx.Exec("DELETE FROM workflow_scan_observations WHERE workflow_id=?", workflowID); err != nil {
-		return err
-	}
-	now := time.Now().UTC()
-	for i := range items {
-		item := &items[i]
-		firstSeenAt := item.FirstSeenAt
-		if old, ok := prior[item.Path]; ok && old.Size == item.Size && old.ModTime.Equal(item.ModTime) {
-			firstSeenAt = old.FirstSeenAt
-		}
-		if firstSeenAt.IsZero() {
-			firstSeenAt = now
-		}
-		lastSeenAt := item.LastSeenAt
-		if lastSeenAt.IsZero() {
-			lastSeenAt = now
-		}
-		_, err = tx.Exec(`INSERT INTO workflow_scan_observations(workflow_id,path,size,mtime,first_seen_at,last_seen_at)
-			VALUES(?,?,?,?,?,?)`, workflowID, item.Path, item.Size, item.ModTime.UnixNano(), firstSeenAt.UTC().Format(time.RFC3339Nano), lastSeenAt.UTC().Format(time.RFC3339Nano))
+	return s.withTx(func(tx *sql.Tx) error {
+		prior, err := loadScanObservationsTx(tx, workflowID)
 		if err != nil {
 			return err
 		}
-	}
-	return tx.Commit()
+		if _, err = tx.Exec("DELETE FROM workflow_scan_observations WHERE workflow_id=?", workflowID); err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		for i := range items {
+			item := &items[i]
+			firstSeenAt := item.FirstSeenAt
+			if old, ok := prior[item.Path]; ok && old.Size == item.Size && old.ModTime.Equal(item.ModTime) {
+				firstSeenAt = old.FirstSeenAt
+			}
+			if firstSeenAt.IsZero() {
+				firstSeenAt = now
+			}
+			lastSeenAt := item.LastSeenAt
+			if lastSeenAt.IsZero() {
+				lastSeenAt = now
+			}
+			if _, err = tx.Exec(`INSERT INTO workflow_scan_observations(workflow_id,path,size,mtime,first_seen_at,last_seen_at)
+				VALUES(?,?,?,?,?,?)`, workflowID, item.Path, item.Size, item.ModTime.UnixNano(), firstSeenAt.UTC().Format(time.RFC3339Nano), lastSeenAt.UTC().Format(time.RFC3339Nano)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // CreateWorkflowCandidate creates a stable-file record once per workflow and
@@ -687,11 +635,8 @@ func (s *Store) ReconcileWorkflowJavDBRemoval(candidateID, expectedStep, operati
 		return ErrWorkflowConflict
 	}
 	var operationKind, operationStatus, errorCode, inputJSON, resultJSON string
-	if err = tx.QueryRow(`SELECT kind,status,error_code,input_json FROM operations WHERE id=?`, operationID).
-		Scan(&operationKind, &operationStatus, &errorCode, &inputJSON); err != nil {
-		return err
-	}
-	if err = tx.QueryRow(`SELECT result_json FROM operations WHERE id=?`, operationID).Scan(&resultJSON); err != nil {
+	if err = tx.QueryRow(`SELECT kind,status,error_code,input_json,result_json FROM operations WHERE id=?`, operationID).
+		Scan(&operationKind, &operationStatus, &errorCode, &inputJSON, &resultJSON); err != nil {
 		return err
 	}
 	if operationKind != "javdb.remove_from_list" || operationStatus != "needs_review" || errorCode != "javdb_removal_uncertain" {
@@ -911,20 +856,9 @@ func (s *Store) listWorkflowRunsByStatus(statuses ...string) ([]WorkflowRun, err
 	for _, status := range statuses {
 		args = append(args, status)
 	}
-	rows, err := s.db.Query(`SELECT `+workflowRunColumns+` FROM workflow_runs WHERE status IN (`+marks+`) ORDER BY created_at,id`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := make([]WorkflowRun, 0)
-	for rows.Next() {
-		item, err := scanWorkflowRun(rows)
-		if err != nil {
-			return nil, err
-		}
-		items = append(items, item)
-	}
-	return items, rows.Err()
+	return queryAll(s.db, `SELECT `+workflowRunColumns+` FROM workflow_runs WHERE status IN (`+marks+`) ORDER BY created_at,id`, func(r *sql.Rows) (WorkflowRun, error) {
+		return scanWorkflowRun(r)
+	}, args...)
 }
 
 // LatestScheduledWorkflowRun returns sql.ErrNoRows when the workflow has no

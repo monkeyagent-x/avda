@@ -20,27 +20,29 @@ func (s *Store) EnsureDefaultReleaseList() error {
 	return err
 }
 
-func (s *Store) ListReleaseSubscriptions() ([]domain.ReleaseSubscription, error) {
-	rows, err := s.db.Query(`SELECT id,external_provider,external_type,external_id,workflow_id,name,target_type,target_value,enabled,interval_minutes,include_existing,baseline_complete,sources_json,avda_list_id,javdb_list_id,javdb_add_mode,start_after,last_checked_at,last_success_at,next_scan_at,last_error,created_at,updated_at
-		FROM release_subscriptions ORDER BY enabled DESC,updated_at DESC,id`)
+const releaseSubscriptionSelect = `SELECT id,external_provider,external_type,external_id,workflow_id,name,target_type,target_value,enabled,interval_minutes,include_existing,baseline_complete,sources_json,avda_list_id,javdb_list_id,javdb_add_mode,start_after,last_checked_at,last_success_at,next_scan_at,last_error,created_at,updated_at FROM release_subscriptions`
+
+func (s *Store) execExpectReleaseRow(query string, args ...any) error {
+	result, err := s.db.Exec(query, args...)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	defer rows.Close()
-	items := make([]domain.ReleaseSubscription, 0)
-	for rows.Next() {
-		item, scanErr := scanReleaseSubscription(rows)
-		if scanErr != nil {
-			return nil, scanErr
-		}
-		items = append(items, item)
+	if n, err := result.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrReleaseWatchNotFound
 	}
-	return items, rows.Err()
+	return nil
+}
+
+func (s *Store) ListReleaseSubscriptions() ([]domain.ReleaseSubscription, error) {
+	return queryAll(s.db, releaseSubscriptionSelect+` ORDER BY enabled DESC,updated_at DESC,id`, func(r *sql.Rows) (domain.ReleaseSubscription, error) {
+		return scanReleaseSubscription(r)
+	})
 }
 
 func (s *Store) GetReleaseSubscription(id string) (domain.ReleaseSubscription, error) {
-	item, err := scanReleaseSubscription(s.db.QueryRow(`SELECT id,external_provider,external_type,external_id,workflow_id,name,target_type,target_value,enabled,interval_minutes,include_existing,baseline_complete,sources_json,avda_list_id,javdb_list_id,javdb_add_mode,start_after,last_checked_at,last_success_at,next_scan_at,last_error,created_at,updated_at
-		FROM release_subscriptions WHERE id=?`, id))
+	item, err := scanReleaseSubscription(s.db.QueryRow(releaseSubscriptionSelect+` WHERE id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return item, ErrReleaseWatchNotFound
 	}
@@ -185,36 +187,16 @@ func (s *Store) SaveReleaseSubscription(item domain.ReleaseSubscription) (domain
 }
 
 func (s *Store) DeleteReleaseSubscription(id string) error {
-	result, err := s.db.Exec(`DELETE FROM release_subscriptions WHERE id=?`, id)
-	if err != nil {
-		return err
-	}
-	count, err := result.RowsAffected()
-	if err == nil && count == 0 {
-		return ErrReleaseWatchNotFound
-	}
-	return err
+	return s.execExpectReleaseRow(`DELETE FROM release_subscriptions WHERE id=?`, id)
 }
 
 func (s *Store) DueReleaseSubscriptions(now time.Time, limit int) ([]domain.ReleaseSubscription, error) {
 	if limit < 1 || limit > 100 {
 		limit = 20
 	}
-	rows, err := s.db.Query(`SELECT id,external_provider,external_type,external_id,workflow_id,name,target_type,target_value,enabled,interval_minutes,include_existing,baseline_complete,sources_json,avda_list_id,javdb_list_id,javdb_add_mode,start_after,last_checked_at,last_success_at,next_scan_at,last_error,created_at,updated_at
-		FROM release_subscriptions WHERE enabled=1 AND (next_scan_at='' OR next_scan_at<=?) ORDER BY next_scan_at,id LIMIT ?`, now.UTC().Format(time.RFC3339Nano), limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := make([]domain.ReleaseSubscription, 0)
-	for rows.Next() {
-		item, scanErr := scanReleaseSubscription(rows)
-		if scanErr != nil {
-			return nil, scanErr
-		}
-		items = append(items, item)
-	}
-	return items, rows.Err()
+	return queryAll(s.db, releaseSubscriptionSelect+` WHERE enabled=1 AND (next_scan_at='' OR next_scan_at<=?) ORDER BY next_scan_at,id LIMIT ?`, func(r *sql.Rows) (domain.ReleaseSubscription, error) {
+		return scanReleaseSubscription(r)
+	}, now.UTC().Format(time.RFC3339Nano), limit)
 }
 
 func (s *Store) FinishReleaseSubscriptionScan(id string, scanErr string, anySourceSucceeded, allSourcesSucceeded bool) error {
@@ -754,32 +736,14 @@ func (s *Store) SetReleaseItemStatus(id, status string) error {
 	if status != "new" && status != "seen" && status != "ignored" {
 		return fmt.Errorf("%w: invalid release item status", ErrInvalidWorkflow)
 	}
-	result, err := s.db.Exec(`UPDATE release_items SET status=?,updated_at=? WHERE id=?`, status, stamp(), id)
-	if err != nil {
-		return err
-	}
-	n, err := result.RowsAffected()
-	if err == nil && n == 0 {
-		return ErrReleaseWatchNotFound
-	}
-	return err
+	return s.execExpectReleaseRow(`UPDATE release_items SET status=?,updated_at=? WHERE id=?`, status, stamp(), id)
 }
 
 func (s *Store) ListReleaseLists() ([]domain.ReleaseList, error) {
-	rows, err := s.db.Query(`SELECT l.id,l.name,COUNT(li.item_id),l.created_at,l.updated_at FROM release_lists l LEFT JOIN release_list_items li ON li.list_id=l.id GROUP BY l.id ORDER BY l.name COLLATE NOCASE,l.id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := make([]domain.ReleaseList, 0)
-	for rows.Next() {
+	return queryAll(s.db, `SELECT l.id,l.name,COUNT(li.item_id),l.created_at,l.updated_at FROM release_lists l LEFT JOIN release_list_items li ON li.list_id=l.id GROUP BY l.id ORDER BY l.name COLLATE NOCASE,l.id`, func(r *sql.Rows) (domain.ReleaseList, error) {
 		var item domain.ReleaseList
-		if err = rows.Scan(&item.ID, &item.Name, &item.ItemCount, &item.CreatedAt, &item.UpdatedAt); err != nil {
-			return nil, err
-		}
-		items = append(items, item)
-	}
-	return items, rows.Err()
+		return item, r.Scan(&item.ID, &item.Name, &item.ItemCount, &item.CreatedAt, &item.UpdatedAt)
+	})
 }
 
 func (s *Store) ReleaseListExists(id string) (bool, error) {
@@ -827,15 +791,7 @@ func (s *Store) DeleteReleaseList(id string) error {
 	if id == "watch-later" {
 		return fmt.Errorf("%w: the default list cannot be removed", ErrConflict)
 	}
-	result, err := s.db.Exec(`DELETE FROM release_lists WHERE id=?`, id)
-	if err != nil {
-		return err
-	}
-	n, err := result.RowsAffected()
-	if err == nil && n == 0 {
-		return ErrReleaseWatchNotFound
-	}
-	return err
+	return s.execExpectReleaseRow(`DELETE FROM release_lists WHERE id=?`, id)
 }
 
 func (s *Store) AddReleaseItemToList(listID, itemID string) error {
@@ -859,20 +815,10 @@ func (s *Store) RemoveReleaseItemFromList(listID, itemID string) error {
 }
 
 func (s *Store) ReleaseListsForItem(itemID string) ([]string, error) {
-	rows, err := s.db.Query(`SELECT list_id FROM release_list_items WHERE item_id=? ORDER BY list_id`, itemID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	ids := make([]string, 0)
-	for rows.Next() {
+	return queryAll(s.db, `SELECT list_id FROM release_list_items WHERE item_id=? ORDER BY list_id`, func(r *sql.Rows) (string, error) {
 		var id string
-		if err = rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
+		return id, r.Scan(&id)
+	}, itemID)
 }
 
 func (s *Store) BatchSetReleaseItemStatus(ids []string, status string) (int, error) {
@@ -883,75 +829,31 @@ func (s *Store) BatchSetReleaseItemStatus(ids []string, status string) (int, err
 	if err != nil {
 		return 0, err
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-	if err = ensureReleaseItemsExist(tx, ids); err != nil {
-		return 0, err
-	}
-	args := []any{status, stamp()}
-	args = append(args, releaseItemIDArgs(ids)...)
-	result, err := tx.Exec(`UPDATE release_items SET status=?,updated_at=? WHERE id IN (`+releaseItemPlaceholders(len(ids))+`)`, args...)
-	if err != nil {
-		return 0, err
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	if err = tx.Commit(); err != nil {
-		return 0, err
-	}
-	return int(affected), nil
+	var affected int64
+	err = s.withTx(func(tx *sql.Tx) error {
+		if err := ensureReleaseItemsExist(tx, ids); err != nil {
+			return err
+		}
+		args := append([]any{status, stamp()}, releaseItemIDArgs(ids)...)
+		result, err := tx.Exec(`UPDATE release_items SET status=?,updated_at=? WHERE id IN (`+releaseItemPlaceholders(len(ids))+`)`, args...)
+		if err != nil {
+			return err
+		}
+		affected, err = result.RowsAffected()
+		return err
+	})
+	return int(affected), err
 }
 
 func (s *Store) BatchAddReleaseItemsToList(listID string, ids []string) (int, error) {
-	listID = strings.TrimSpace(listID)
-	ids, err := normalizeReleaseItemIDs(ids)
-	if err != nil {
-		return 0, err
-	}
-	if listID == "" || len(listID) > 128 || strings.ContainsAny(listID, "\x00\r\n") {
-		return 0, fmt.Errorf("%w: invalid release list", ErrInvalidWorkflow)
-	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-	var exists int
-	if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM release_lists WHERE id=?)`, listID).Scan(&exists); err != nil {
-		return 0, err
-	}
-	if exists == 0 {
-		return 0, ErrReleaseWatchNotFound
-	}
-	if err = ensureReleaseItemsExist(tx, ids); err != nil {
-		return 0, err
-	}
-	args := []any{listID, stamp()}
-	args = append(args, releaseItemIDArgs(ids)...)
-	result, err := tx.Exec(`INSERT OR IGNORE INTO release_list_items(list_id,item_id,added_at)
-		SELECT ?,id,? FROM release_items WHERE id IN (`+releaseItemPlaceholders(len(ids))+`)`, args...)
-	if err != nil {
-		return 0, err
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	if _, err = tx.Exec(`UPDATE release_lists SET updated_at=? WHERE id=?`, stamp(), listID); err != nil {
-		return 0, err
-	}
-	if err = tx.Commit(); err != nil {
-		return 0, err
-	}
-	return int(affected), nil
+	return s.batchUpdateReleaseListMembership(listID, ids, true)
 }
 
 func (s *Store) BatchRemoveReleaseItemsFromList(listID string, ids []string) (int, error) {
+	return s.batchUpdateReleaseListMembership(listID, ids, false)
+}
+
+func (s *Store) batchUpdateReleaseListMembership(listID string, ids []string, add bool) (int, error) {
 	listID = strings.TrimSpace(listID)
 	ids, err := normalizeReleaseItemIDs(ids)
 	if err != nil {
@@ -960,38 +862,37 @@ func (s *Store) BatchRemoveReleaseItemsFromList(listID string, ids []string) (in
 	if listID == "" || len(listID) > 128 || strings.ContainsAny(listID, "\x00\r\n") {
 		return 0, fmt.Errorf("%w: invalid release list", ErrInvalidWorkflow)
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-	var exists int
-	if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM release_lists WHERE id=?)`, listID).Scan(&exists); err != nil {
-		return 0, err
-	}
-	if exists == 0 {
-		return 0, ErrReleaseWatchNotFound
-	}
-	if err = ensureReleaseItemsExist(tx, ids); err != nil {
-		return 0, err
-	}
-	args := []any{listID}
-	args = append(args, releaseItemIDArgs(ids)...)
-	result, err := tx.Exec(`DELETE FROM release_list_items WHERE list_id=? AND item_id IN (`+releaseItemPlaceholders(len(ids))+`)`, args...)
-	if err != nil {
-		return 0, err
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	if _, err = tx.Exec(`UPDATE release_lists SET updated_at=? WHERE id=?`, stamp(), listID); err != nil {
-		return 0, err
-	}
-	if err = tx.Commit(); err != nil {
-		return 0, err
-	}
-	return int(affected), nil
+	var affected int64
+	err = s.withTx(func(tx *sql.Tx) error {
+		var exists int
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM release_lists WHERE id=?)`, listID).Scan(&exists); err != nil {
+			return err
+		}
+		if exists == 0 {
+			return ErrReleaseWatchNotFound
+		}
+		if err := ensureReleaseItemsExist(tx, ids); err != nil {
+			return err
+		}
+		var result sql.Result
+		if add {
+			args := append([]any{listID, stamp()}, releaseItemIDArgs(ids)...)
+			result, err = tx.Exec(`INSERT OR IGNORE INTO release_list_items(list_id,item_id,added_at)
+				SELECT ?,id,? FROM release_items WHERE id IN (`+releaseItemPlaceholders(len(ids))+`)`, args...)
+		} else {
+			args := append([]any{listID}, releaseItemIDArgs(ids)...)
+			result, err = tx.Exec(`DELETE FROM release_list_items WHERE list_id=? AND item_id IN (`+releaseItemPlaceholders(len(ids))+`)`, args...)
+		}
+		if err != nil {
+			return err
+		}
+		if affected, err = result.RowsAffected(); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`UPDATE release_lists SET updated_at=? WHERE id=?`, stamp(), listID)
+		return err
+	})
+	return int(affected), err
 }
 
 func (s *Store) DeleteReleaseItems(ids []string) (int, error) {
@@ -999,37 +900,29 @@ func (s *Store) DeleteReleaseItems(ids []string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-	if err = ensureReleaseItemsExist(tx, ids); err != nil {
-		return 0, err
-	}
-	args := releaseItemIDArgs(ids)
-	listArgs := []any{stamp()}
-	listArgs = append(listArgs, args...)
-	if _, err = tx.Exec(`UPDATE release_lists SET updated_at=? WHERE id IN (
-		SELECT DISTINCT list_id FROM release_list_items WHERE item_id IN (`+releaseItemPlaceholders(len(ids))+`)
-	)`, listArgs...); err != nil {
-		return 0, err
-	}
-	if _, err = tx.Exec(`DELETE FROM release_list_items WHERE item_id IN (`+releaseItemPlaceholders(len(ids))+`)`, args...); err != nil {
-		return 0, err
-	}
-	result, err := tx.Exec(`DELETE FROM release_items WHERE id IN (`+releaseItemPlaceholders(len(ids))+`)`, args...)
-	if err != nil {
-		return 0, err
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	if err = tx.Commit(); err != nil {
-		return 0, err
-	}
-	return int(affected), nil
+	var affected int64
+	err = s.withTx(func(tx *sql.Tx) error {
+		if err := ensureReleaseItemsExist(tx, ids); err != nil {
+			return err
+		}
+		placeholders := releaseItemPlaceholders(len(ids))
+		args := releaseItemIDArgs(ids)
+		if _, err := tx.Exec(`UPDATE release_lists SET updated_at=? WHERE id IN (
+			SELECT DISTINCT list_id FROM release_list_items WHERE item_id IN (`+placeholders+`)
+		)`, append([]any{stamp()}, args...)...); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM release_list_items WHERE item_id IN (`+placeholders+`)`, args...); err != nil {
+			return err
+		}
+		result, err := tx.Exec(`DELETE FROM release_items WHERE id IN (`+placeholders+`)`, args...)
+		if err != nil {
+			return err
+		}
+		affected, err = result.RowsAffected()
+		return err
+	})
+	return int(affected), err
 }
 
 func normalizeReleaseItemIDs(input []string) ([]string, error) {

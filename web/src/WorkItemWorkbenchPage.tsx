@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { safeCoverURL } from "./shared";
 import { request, requestBlob, type MediaDirectoryEntry, type MediaDirectoryListing, type MediaRoot, type NFOPreviewResponse, type Operation, type OperationEvent, type STRMReferenceResponse, type UnifiedSearchResponse } from "./api";
 import { operationHref, parseMediaFilename, workbenchHref, type WorkContext } from "./workContext";
 import { WorkflowCandidateRepair, type WorkflowCandidate } from "./WorkflowPage";
@@ -72,16 +73,6 @@ function shortDate(value: string) {
 function sourceLabel(context: WorkContext) {
   if (context.source === "local") return context.root === "library" ? "媒体库" : "导入目录";
   return ({ javdb: "JavDB", r18dev: "R18.dev", jellyfin: "Jellyfin", notion: "Notion", aria2: "aria2 下载", workflow: "工作流候选", release_watch: "追更中心", operation: "操作记录" } as Record<string, string>)[context.source || ""] || "手动处理";
-}
-
-function safeCoverURL(value: unknown) {
-  if (typeof value !== "string" || !value.trim()) return "";
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" && !url.username && !url.password ? url.href : "";
-  } catch {
-    return "";
-  }
 }
 
 function workflowHref(context: WorkContext) {

@@ -56,6 +56,35 @@ func canResumePublishedFileApply(ctx context.Context, cfg files.Config, operatio
 	return files.HasRecoverablePublishedCommit(ctx, cfg, input.Request, input.Plan, operation.ID, input.Metadata)
 }
 
+// isCandidateStepRetryable is the single source of truth shared between
+// listWorkflowCandidates (CanRetry) and retryWorkflowCandidate (POST /retry).
+func isCandidateStepRetryable(stepKind, candidateStatus string, op *domain.Operation) bool {
+	if candidateStatus == "failed" {
+		return stepKind == "metadata.lookup" || stepKind == "files.preview" || stepKind == "subtitles.search" || stepKind == "media_server.refresh"
+	}
+	if candidateStatus != "needs_review" {
+		return false
+	}
+	if stepKind == "files.preview" {
+		return true
+	}
+	if op == nil || op.Kind != stepKind || op.Status != "needs_review" {
+		return false
+	}
+	switch stepKind {
+	case "subtitles.search":
+		return op.ErrorCode == "subtitle_provider_unavailable"
+	case "media_server.refresh":
+		return op.ErrorCode == "media_server_confirmation_required"
+	case "javdb.remove_from_list":
+		return op.ErrorCode == "javdb_search_unavailable" || op.ErrorCode == "javdb_remove_not_attempted"
+	case "javdb.add_to_list":
+		return op.ErrorCode == "javdb_search_unavailable" || op.ErrorCode == "javdb_add_not_attempted"
+	default:
+		return false
+	}
+}
+
 func (s *server) listWorkflowCandidates(w http.ResponseWriter, r *http.Request) {
 	run, err := s.store.GetWorkflowRun(r.PathValue("runID"))
 	if err != nil {
@@ -99,44 +128,33 @@ func (s *server) listWorkflowCandidates(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 		view.CanRepair = candidate.Status == "needs_review" && (kind == "metadata.lookup" || run.Source == "release_watch" && candidate.Identity == "")
-		view.CanRetry = candidate.Status == "failed" && (kind == "metadata.lookup" || kind == "files.preview" || kind == "subtitles.search") ||
-			candidate.Status == "needs_review" && kind == "files.preview"
-		var operation storeOperationView
+		var storedOp *domain.Operation
 		if candidate.OperationID != "" {
-			storedOperation, operationErr := s.store.GetOperation(candidate.OperationID)
-			if operationErr == nil {
-				view.OperationKind = storedOperation.Kind
-				view.OperationStatus = storedOperation.Status
-				view.OperationErrorCode = storedOperation.ErrorCode
-				operation = storeOperationView{Kind: storedOperation.Kind, Status: storedOperation.Status, ErrorCode: storedOperation.ErrorCode, Result: storedOperation.Result}
-				if kind == "files.apply" && candidate.Status == "needs_review" && storedOperation.Kind == kind &&
-					storedOperation.Status == "needs_review" && storedOperation.ErrorCode == "plan_reconfirmation_required" {
-					view.CanRecoverOperation = canResumePublishedFileApply(r.Context(), s.currentFileConfig(), storedOperation)
+			if op, opErr := s.store.GetOperation(candidate.OperationID); opErr == nil {
+				storedOp = &op
+				view.OperationKind = op.Kind
+				view.OperationStatus = op.Status
+				view.OperationErrorCode = op.ErrorCode
+				if kind == "files.apply" && candidate.Status == "needs_review" && op.Kind == kind &&
+					op.Status == "needs_review" && op.ErrorCode == "plan_reconfirmation_required" {
+					view.CanRecoverOperation = canResumePublishedFileApply(r.Context(), s.currentFileConfig(), op)
 				}
-				if kind == "media_server.refresh" && storedOperation.Kind == kind && candidate.Status == "failed" && storedOperation.Status == "failed" {
-					view.CanRetry = true
-				}
-				if candidate.Status == "needs_review" && storedOperation.Kind == kind {
-					view.CanRetry = view.CanRetry || kind == "media_server.refresh" && storedOperation.Status == "needs_review" && storedOperation.ErrorCode == "media_server_confirmation_required" ||
-						kind == "javdb.remove_from_list" && storedOperation.Status == "needs_review" && (storedOperation.ErrorCode == "javdb_search_unavailable" || storedOperation.ErrorCode == "javdb_remove_not_attempted") ||
-						kind == "javdb.add_to_list" && storedOperation.Status == "needs_review" && (storedOperation.ErrorCode == "javdb_search_unavailable" || storedOperation.ErrorCode == "javdb_add_not_attempted") ||
-						kind == "subtitles.search" && storedOperation.Status == "needs_review" && storedOperation.ErrorCode == "subtitle_provider_unavailable"
-				}
-				if storedOperation.Kind == "files.preview" {
+				if op.Kind == "files.preview" {
 					var plan files.Plan
-					if json.Unmarshal(storedOperation.Result, &plan) == nil && plan.Version != "" {
+					if json.Unmarshal(op.Result, &plan) == nil && plan.Version != "" {
 						view.FilePlan = &plan
 					}
-				} else if storedOperation.Kind == "files.apply" {
+				} else if op.Kind == "files.apply" {
 					var input struct {
 						Plan files.Plan `json:"plan"`
 					}
-					if json.Unmarshal(storedOperation.Input, &input) == nil && input.Plan.Version != "" {
+					if json.Unmarshal(op.Input, &input) == nil && input.Plan.Version != "" {
 						view.FilePlan = &input.Plan
 					}
 				}
 			}
 		}
+		view.CanRetry = isCandidateStepRetryable(kind, candidate.Status, storedOp)
 		metadataOperation, foundMetadata, metadataErr := s.store.LatestWorkflowOperationForCandidate(candidate.ID, "metadata.lookup")
 		if metadataErr != nil {
 			writeWorkflowError(w, metadataErr, "读取候选作品元数据失败")
@@ -175,62 +193,59 @@ func (s *server) listWorkflowCandidates(w http.ResponseWriter, r *http.Request) 
 				}
 			}
 		}
-		if kind == "files.apply" && candidate.Status == "failed" && operation.Kind == "files.apply" && operation.Status == "failed" &&
-			operation.ErrorCode != "stale_plan" && operation.ErrorCode != "blocked_plan" && operation.ErrorCode != "target_exists" &&
-			operation.ErrorCode != "metadata_invalid" && operation.ErrorCode != "plan_reconfirmation_required" {
-			view.CanRecoverOperation = true
-		}
-		if kind == "notion.upsert" && operation.Kind == "notion.upsert" {
-			if candidate.Status == "failed" && operation.Status == "failed" {
+		if storedOp != nil {
+			if kind == "files.apply" && candidate.Status == "failed" && storedOp.Kind == "files.apply" && storedOp.Status == "failed" &&
+				storedOp.ErrorCode != "stale_plan" && storedOp.ErrorCode != "blocked_plan" && storedOp.ErrorCode != "target_exists" &&
+				storedOp.ErrorCode != "metadata_invalid" && storedOp.ErrorCode != "plan_reconfirmation_required" {
 				view.CanRecoverOperation = true
-				view.RequiresNotionAbsenceConfirmation = true
-			} else if candidate.Status == "needs_review" && operation.Status == "needs_review" && operation.ErrorCode == "notion_reconciliation_required" {
+			}
+			if kind == "notion.upsert" && storedOp.Kind == "notion.upsert" &&
+				((candidate.Status == "failed" && storedOp.Status == "failed") ||
+					(candidate.Status == "needs_review" && storedOp.Status == "needs_review" && storedOp.ErrorCode == "notion_reconciliation_required")) {
 				view.CanRecoverOperation = true
 				view.RequiresNotionAbsenceConfirmation = true
 			}
-		}
-		if kind == "javdb.remove_from_list" && candidate.Status == "needs_review" && operation.Kind == kind && operation.Status == "needs_review" && (operation.ErrorCode == "javdb_search_unavailable" || operation.ErrorCode == "javdb_remove_not_attempted") {
-			view.CanRetry = true
-		}
-		if kind == "javdb.add_to_list" && candidate.Status == "needs_review" && operation.Kind == kind && operation.Status == "needs_review" && (operation.ErrorCode == "javdb_search_unavailable" || operation.ErrorCode == "javdb_add_not_attempted") {
-			view.CanRetry = true
-		}
-		if kind == "media_server.refresh" && (candidate.Status == "failed" || candidate.Status == "needs_review" && operation.Kind == kind && operation.ErrorCode == "media_server_confirmation_required") {
-			view.CanRetry = true
-		}
-		if kind == "javdb.remove_from_list" && operation.Kind == "javdb.remove_from_list" && candidate.Status == "needs_review" && operation.Status == "needs_review" && operation.ErrorCode == "javdb_removal_uncertain" {
-			view.CanReconcileJavDBRemoval = true
-		}
-		if kind == "files.apply" && candidate.Status == "needs_review" && operation.Kind == "files.apply" && operation.Status == "needs_review" &&
-			operation.ErrorCode == "plan_reconfirmation_required" && priorWorkflowStep(workflow, candidate.CurrentStep, "files.preview") != "" {
-			view.CanRegeneratePreview = true
+			if kind == "javdb.remove_from_list" && storedOp.Kind == kind && candidate.Status == "needs_review" && storedOp.Status == "needs_review" && storedOp.ErrorCode == "javdb_removal_uncertain" {
+				view.CanReconcileJavDBRemoval = true
+			}
+			if kind == "files.apply" && candidate.Status == "needs_review" && storedOp.Kind == kind && storedOp.Status == "needs_review" &&
+				storedOp.ErrorCode == "plan_reconfirmation_required" && priorWorkflowStep(workflow, candidate.CurrentStep, "files.preview") != "" {
+				view.CanRegeneratePreview = true
+			}
 		}
 		views = append(views, view)
 	}
 	write(w, http.StatusOK, map[string]any{"items": views, "total": len(views)})
 }
 
-func (s *server) closeWorkflowCandidateInbox(w http.ResponseWriter, r *http.Request) {
-	workflowID, runID, candidateID := r.PathValue("id"), r.PathValue("runID"), r.PathValue("candidateID")
+func (s *server) loadRunAndCandidate(w http.ResponseWriter, workflowID, runID, candidateID string) (store.WorkflowRun, store.WorkflowCandidate, bool) {
 	run, err := s.store.GetWorkflowRun(runID)
 	if err != nil {
 		writeWorkflowError(w, err, "读取工作流运行记录失败")
-		return
+		return store.WorkflowRun{}, store.WorkflowCandidate{}, false
 	}
 	if run.WorkflowID != workflowID {
 		fail(w, http.StatusNotFound, "not_found", "工作流运行记录不存在")
-		return
+		return store.WorkflowRun{}, store.WorkflowCandidate{}, false
 	}
 	candidate, err := s.store.GetWorkflowCandidate(candidateID)
 	if err != nil {
 		writeWorkflowError(w, err, "读取工作流候选记录失败")
-		return
+		return store.WorkflowRun{}, store.WorkflowCandidate{}, false
 	}
 	if candidate.RunID != run.ID || candidate.WorkflowID != workflowID {
 		fail(w, http.StatusNotFound, "not_found", "工作流候选记录不存在")
+		return store.WorkflowRun{}, store.WorkflowCandidate{}, false
+	}
+	return run, candidate, true
+}
+
+func (s *server) closeWorkflowCandidateInbox(w http.ResponseWriter, r *http.Request) {
+	_, candidate, ok := s.loadRunAndCandidate(w, r.PathValue("id"), r.PathValue("runID"), r.PathValue("candidateID"))
+	if !ok {
 		return
 	}
-	if err = s.store.SkipWorkflowCandidate(candidate.ID); errors.Is(err, store.ErrWorkflowCandidateConflict) {
+	if err := s.store.SkipWorkflowCandidate(candidate.ID); errors.Is(err, store.ErrWorkflowCandidateConflict) {
 		fail(w, http.StatusConflict, "candidate_not_dismissible", "候选正在处理或已结束；请等待当前步骤完成后再关闭待办")
 		return
 	} else if err != nil {
@@ -254,15 +269,6 @@ func workflowHasStep(workflow store.Workflow, kind string) bool {
 	return false
 }
 
-// storeOperationView keeps list candidates' derived action flags limited to
-// the operation state relevant to the pinned workflow step.
-type storeOperationView struct {
-	Kind      string
-	Status    string
-	ErrorCode string
-	Result    json.RawMessage
-}
-
 func workflowStepKind(workflow store.Workflow, stepID string) string {
 	for _, step := range workflow.Steps {
 		if step.ID == stepID {
@@ -279,9 +285,6 @@ func priorWorkflowStep(workflow store.Workflow, currentStepID, kind string) stri
 			currentIndex = index
 			break
 		}
-	}
-	if currentIndex < 0 {
-		return ""
 	}
 	for index := currentIndex - 1; index >= 0; index-- {
 		if workflow.Steps[index].Kind == kind {
@@ -306,8 +309,7 @@ func (s *server) repairWorkflowCandidate(resumer WorkflowCandidateResumer) http.
 			fail(w, http.StatusServiceUnavailable, "workflow_resume_unavailable", "工作流执行器暂时不可用")
 			return
 		}
-		workflowID, runID, candidateID := r.PathValue("id"), r.PathValue("runID"), r.PathValue("candidateID")
-		run, candidate, stepKind, ok := s.loadCandidateForAction(w, workflowID, runID, candidateID)
+		run, candidate, stepKind, ok := s.loadCandidateForAction(w, r.PathValue("id"), r.PathValue("runID"), r.PathValue("candidateID"))
 		if !ok {
 			return
 		}
@@ -361,36 +363,17 @@ func (s *server) retryWorkflowCandidate(resumer WorkflowCandidateResumer) http.H
 			fail(w, http.StatusServiceUnavailable, "workflow_resume_unavailable", "工作流执行器暂时不可用")
 			return
 		}
-		workflowID, runID, candidateID := r.PathValue("id"), r.PathValue("runID"), r.PathValue("candidateID")
-		run, candidate, stepKind, ok := s.loadCandidateForAction(w, workflowID, runID, candidateID)
+		run, candidate, stepKind, ok := s.loadCandidateForAction(w, r.PathValue("id"), r.PathValue("runID"), r.PathValue("candidateID"))
 		if !ok {
 			return
 		}
-		safeStep := stepKind == "metadata.lookup" || stepKind == "files.preview" || stepKind == "subtitles.search"
-		safeStatus := candidate.Status == "failed" || candidate.Status == "needs_review" && stepKind == "files.preview"
-		if stepKind == "subtitles.search" && candidate.Status == "needs_review" && candidate.OperationID != "" {
-			operation, operationErr := s.store.GetOperation(candidate.OperationID)
-			safeStep = operationErr == nil && operation.Kind == stepKind && operation.Status == "needs_review" && operation.ErrorCode == "subtitle_provider_unavailable"
-			safeStatus = safeStep
+		var storedOp *domain.Operation
+		if candidate.OperationID != "" {
+			if op, opErr := s.store.GetOperation(candidate.OperationID); opErr == nil {
+				storedOp = &op
+			}
 		}
-		if stepKind == "javdb.remove_from_list" && candidate.Status == "needs_review" && candidate.OperationID != "" {
-			operation, operationErr := s.store.GetOperation(candidate.OperationID)
-			safeStep = operationErr == nil && operation.Kind == stepKind && operation.Status == "needs_review" && (operation.ErrorCode == "javdb_search_unavailable" || operation.ErrorCode == "javdb_remove_not_attempted")
-			safeStatus = safeStep
-		}
-		if stepKind == "javdb.add_to_list" && candidate.Status == "needs_review" && candidate.OperationID != "" {
-			operation, operationErr := s.store.GetOperation(candidate.OperationID)
-			safeStep = operationErr == nil && operation.Kind == stepKind && operation.Status == "needs_review" && (operation.ErrorCode == "javdb_search_unavailable" || operation.ErrorCode == "javdb_add_not_attempted")
-			safeStatus = safeStep
-		}
-		if stepKind == "media_server.refresh" && candidate.Status == "needs_review" && candidate.OperationID != "" {
-			operation, operationErr := s.store.GetOperation(candidate.OperationID)
-			safeStep = operationErr == nil && operation.Kind == stepKind && operation.Status == "needs_review" && operation.ErrorCode == "media_server_confirmation_required"
-			safeStatus = safeStep
-		} else if stepKind == "media_server.refresh" && candidate.Status == "failed" {
-			safeStep, safeStatus = true, true
-		}
-		if !safeStep || !safeStatus {
+		if !isCandidateStepRetryable(stepKind, candidate.Status, storedOp) {
 			fail(w, http.StatusConflict, "candidate_not_retryable", "此步骤不能通过通用重试安全恢复")
 			return
 		}
@@ -607,26 +590,12 @@ func (s *server) regenerateWorkflowCandidatePreview(resumer WorkflowCandidateRes
 }
 
 func (s *server) loadCandidateForAction(w http.ResponseWriter, workflowID, runID, candidateID string) (store.WorkflowRun, store.WorkflowCandidate, string, bool) {
-	run, err := s.store.GetWorkflowRun(runID)
-	if err != nil {
-		writeWorkflowError(w, err, "读取工作流运行记录失败")
-		return store.WorkflowRun{}, store.WorkflowCandidate{}, "", false
-	}
-	if run.WorkflowID != workflowID {
-		fail(w, http.StatusNotFound, "not_found", "工作流运行记录不存在")
+	run, candidate, ok := s.loadRunAndCandidate(w, workflowID, runID, candidateID)
+	if !ok {
 		return store.WorkflowRun{}, store.WorkflowCandidate{}, "", false
 	}
 	if run.Status != "pending" && run.Status != "running" && run.Status != "succeeded" && run.Status != "failed" {
 		fail(w, http.StatusConflict, "workflow_not_resumable", "此工作流运行状态不能恢复候选")
-		return store.WorkflowRun{}, store.WorkflowCandidate{}, "", false
-	}
-	candidate, err := s.store.GetWorkflowCandidate(candidateID)
-	if err != nil {
-		writeWorkflowError(w, err, "读取工作流候选记录失败")
-		return store.WorkflowRun{}, store.WorkflowCandidate{}, "", false
-	}
-	if candidate.RunID != run.ID || candidate.WorkflowID != workflowID {
-		fail(w, http.StatusNotFound, "not_found", "工作流候选记录不存在")
 		return store.WorkflowRun{}, store.WorkflowCandidate{}, "", false
 	}
 	workflow, err := s.store.GetWorkflowVersion(run.WorkflowID, run.WorkflowVersion)
@@ -634,12 +603,7 @@ func (s *server) loadCandidateForAction(w http.ResponseWriter, workflowID, runID
 		writeWorkflowError(w, err, "读取运行所用工作流版本失败")
 		return store.WorkflowRun{}, store.WorkflowCandidate{}, "", false
 	}
-	for _, step := range workflow.Steps {
-		if step.ID == candidate.CurrentStep {
-			return run, candidate, step.Kind, true
-		}
-	}
-	return run, candidate, "", true
+	return run, candidate, workflowStepKind(workflow, candidate.CurrentStep), true
 }
 
 func respondCandidateResumed(w http.ResponseWriter, r *http.Request, s *server, resumer WorkflowCandidateResumer, run store.WorkflowRun, candidateID string) {
@@ -676,38 +640,21 @@ func (s *server) confirmWorkflowCandidate(resumer WorkflowCandidateResumer) http
 			fail(w, http.StatusServiceUnavailable, "workflow_resume_unavailable", "工作流执行器暂时不可用")
 			return
 		}
-		workflowID := r.PathValue("id")
-		run, err := s.store.GetWorkflowRun(r.PathValue("runID"))
-		if err != nil {
-			writeWorkflowError(w, err, "读取工作流运行记录失败")
-			return
-		}
-		if run.WorkflowID != workflowID {
-			fail(w, http.StatusNotFound, "not_found", "工作流运行记录不存在")
-			return
-		}
-		candidate, err := s.store.GetWorkflowCandidate(r.PathValue("candidateID"))
-		if err != nil {
-			writeWorkflowError(w, err, "读取工作流候选记录失败")
-			return
-		}
-		if candidate.RunID != run.ID || candidate.WorkflowID != workflowID {
-			fail(w, http.StatusNotFound, "not_found", "工作流候选记录不存在")
+		run, candidate, ok := s.loadRunAndCandidate(w, r.PathValue("id"), r.PathValue("runID"), r.PathValue("candidateID"))
+		if !ok {
 			return
 		}
 		if candidate.Status != "needs_confirmation" {
 			fail(w, http.StatusConflict, "candidate_not_waiting_confirmation", "此候选当前不在等待确认状态")
 			return
 		}
-		if err = s.store.ConfirmWorkflowCandidate(candidate.ID); err != nil {
+		if err := s.store.ConfirmWorkflowCandidate(candidate.ID); err != nil {
 			writeWorkflowError(w, err, "无法保存工作流确认状态")
 			return
 		}
-		if err = resumer.ResumeCandidate(r.Context(), run.ID, candidate.ID); err != nil {
+		if err := resumer.ResumeCandidate(r.Context(), run.ID, candidate.ID); err != nil {
 			updated, getErr := s.store.GetWorkflowCandidate(candidate.ID)
 			if getErr == nil && updated.Status != "pending" {
-				// The executor started and persisted a review/failure outcome. Return
-				// the durable candidate state instead of masking its useful error.
 				write(w, http.StatusAccepted, map[string]any{"candidate": updated})
 				return
 			}

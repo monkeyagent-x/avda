@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { newID } from "./shared";
 import { toast } from "sonner";
 import { Dialog } from "@base-ui/react/dialog";
 import { Menu } from "@base-ui/react/menu";
@@ -39,10 +40,6 @@ const targetLabels: Record<ReleaseTargetType, string> = {
 };
 const providerLabels: Record<string, string> = { javdb: "JavDB", javbus: "JavBus", javlibrary: "JAVLibrary", r18dev: "R18.dev", metatube: "MetaTube" };
 const itemStatusLabels: Record<ReleaseItemStatus, string> = { new: "新发现", seen: "已看过", ignored: "已忽略" };
-
-function newID(prefix: string) {
-  return `${prefix}-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
-}
 
 function newSource(targetType: ReleaseTargetType = "number_prefix", targetValue = ""): ReleaseSource {
   return { id: newID("source"), kind: "direct", provider: "javdb", feed_url: "", page_url: targetType === "number_prefix" ? javdbCodePrefixURL(targetValue) : "", enabled: true };

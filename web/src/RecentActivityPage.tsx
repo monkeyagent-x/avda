@@ -1,4 +1,5 @@
 import { useEffect, useState, type KeyboardEvent } from "react";
+import { errorMessage } from "./shared";
 import {
   request,
   type ActivityItem,
@@ -267,10 +268,6 @@ function mapOperation(item: ActivityItem): RecentActivityItem {
     operationId: item.record_id,
     eventLabel: eventLabels[item.type] || "记录已更新",
   };
-}
-
-function errorMessage(value: unknown, fallback: string) {
-  return value instanceof Error ? value.message : fallback;
 }
 
 function useActivityFeed(limit: number) {

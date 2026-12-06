@@ -209,6 +209,23 @@ func (s *Store) withTx(fn func(*sql.Tx) error) error {
 	return tx.Commit()
 }
 
+func queryAll[T any](db *sql.DB, query string, scan func(*sql.Rows) (T, error), args ...any) ([]T, error) {
+	rows, err := db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]T, 0)
+	for rows.Next() {
+		item, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
 func (s *Store) Close() error {
 	err := s.db.Close()
 	syscall.Flock(int(s.lock.Fd()), syscall.LOCK_UN)

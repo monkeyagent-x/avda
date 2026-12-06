@@ -1,4 +1,5 @@
 import { Button, Input, Checkbox, Radio, RadioGroup, Select } from "./ui";
+import { formatBytes } from "./shared";
 import { AppIcon } from "./AppIcon";
 import React, { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -81,19 +82,6 @@ function date(value?: string) {
         second: "2-digit",
         hour12: false,
       });
-}
-function formatBytes(value: number) {
-  if (!Number.isFinite(value) || value < 0) return "—";
-  if (value < 1024) return `${value} B`;
-  const units = ["KB", "MB", "GB", "TB"];
-  let amount = value;
-  let unit = "B";
-  for (const next of units) {
-    amount /= 1024;
-    unit = next;
-    if (amount < 1024 || next === "TB") break;
-  }
-  return `${amount.toFixed(amount >= 10 ? 0 : 1)} ${unit}`;
 }
 function normalizeRoute(value: string) {
   const queryAt = value.indexOf("?");

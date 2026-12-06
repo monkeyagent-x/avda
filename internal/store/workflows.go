@@ -89,117 +89,104 @@ type WorkflowRunCancellation struct {
 }
 
 func (s *Store) ListWorkflows(includeDeleted ...bool) ([]Workflow, error) {
-	rows, err := s.db.Query("SELECT snapshot_json FROM workflows ORDER BY updated_at DESC,id")
+	all, err := queryAll(s.db, "SELECT snapshot_json FROM workflows ORDER BY updated_at DESC,id", func(r *sql.Rows) (Workflow, error) {
+		item, scanErr := scanWorkflow(r)
+		if scanErr != nil {
+			return Workflow{}, fmt.Errorf("decode stored workflow snapshot: %w", scanErr)
+		}
+		return item, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	items := make([]Workflow, 0)
-	for rows.Next() {
-		var raw string
-		if err := rows.Scan(&raw); err != nil {
-			return nil, err
-		}
-		var item Workflow
-		if err := json.Unmarshal([]byte(raw), &item); err != nil {
-			return nil, fmt.Errorf("decode stored workflow snapshot: %w", err)
-		}
-		normalizeWorkflow(&item)
-		if item.BuiltinType != "" {
-			continue
-		}
-		if !item.Deleted || len(includeDeleted) > 0 && includeDeleted[0] {
+	wantDeleted := len(includeDeleted) > 0 && includeDeleted[0]
+	items := make([]Workflow, 0, len(all))
+	for _, item := range all {
+		if item.BuiltinType == "" && (!item.Deleted || wantDeleted) {
 			items = append(items, item)
 		}
 	}
-	return items, rows.Err()
+	return items, nil
 }
 
 // EnsureActorDirectoryAuditWorkflow registers the immutable task type used by
 // the unified workflow-run history and backfills existing directory audits.
 func (s *Store) EnsureActorDirectoryAuditWorkflow() error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
+	return s.withTx(func(tx *sql.Tx) error {
+		var raw string
+		err := tx.QueryRow("SELECT snapshot_json FROM workflows WHERE id=?", ActorDirectoryAuditWorkflowID).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			item := Workflow{ID: ActorDirectoryAuditWorkflowID, Name: "演员目录核对", BuiltinType: "actor_directory_audit", Trigger: "media", Enabled: false, Version: 1, Steps: []WorkflowStep{}, UpdatedAt: stamp()}
+			encoded, marshalErr := json.Marshal(item)
+			if marshalErr != nil {
+				return marshalErr
+			}
+			if _, err = tx.Exec("INSERT INTO workflows(id,name,enabled,version,snapshot_json,updated_at) VALUES(?,?,0,1,?,?)", item.ID, item.Name, string(encoded), item.UpdatedAt); err != nil {
+				return err
+			}
+			if err = insertWorkflowVersion(tx, item, encoded); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		} else {
+			var item Workflow
+			if err = json.Unmarshal([]byte(raw), &item); err != nil {
+				return err
+			}
+			if item.BuiltinType != "actor_directory_audit" {
+				return fmt.Errorf("workflow id %q is reserved for the actor directory audit task", ActorDirectoryAuditWorkflowID)
+			}
+		}
 
-	var raw string
-	err = tx.QueryRow("SELECT snapshot_json FROM workflows WHERE id=?", ActorDirectoryAuditWorkflowID).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		item := Workflow{ID: ActorDirectoryAuditWorkflowID, Name: "演员目录核对", BuiltinType: "actor_directory_audit", Trigger: "media", Enabled: false, Version: 1, Steps: []WorkflowStep{}, Scan: WorkflowScan{}}
-		item.UpdatedAt = stamp()
-		encoded, marshalErr := json.Marshal(item)
-		err = marshalErr
+		rows, err := tx.Query("SELECT task_json FROM actor_directory_audits")
 		if err != nil {
 			return err
 		}
-		raw = string(encoded)
-		if _, err = tx.Exec("INSERT INTO workflows(id,name,enabled,version,snapshot_json,updated_at) VALUES(?,?,0,1,?,?)", item.ID, item.Name, raw, item.UpdatedAt); err != nil {
-			return err
+		tasks := make([]domain.ActorDirectoryAuditTask, 0)
+		for rows.Next() {
+			var taskRaw string
+			var task domain.ActorDirectoryAuditTask
+			if err = rows.Scan(&taskRaw); err != nil {
+				rows.Close()
+				return err
+			}
+			if err = json.Unmarshal([]byte(taskRaw), &task); err != nil {
+				rows.Close()
+				return err
+			}
+			tasks = append(tasks, task)
 		}
-		if err = insertWorkflowVersion(tx, item, encoded); err != nil {
-			return err
-		}
-	} else if err != nil {
-		return err
-	} else {
-		var item Workflow
-		if err = json.Unmarshal([]byte(raw), &item); err != nil {
-			return err
-		}
-		if item.BuiltinType != "actor_directory_audit" {
-			return fmt.Errorf("workflow id %q is reserved for the actor directory audit task", ActorDirectoryAuditWorkflowID)
-		}
-	}
-
-	rows, err := tx.Query("SELECT task_json FROM actor_directory_audits")
-	if err != nil {
-		return err
-	}
-	tasks := make([]domain.ActorDirectoryAuditTask, 0)
-	for rows.Next() {
-		var taskRaw string
-		var task domain.ActorDirectoryAuditTask
-		if err = rows.Scan(&taskRaw); err != nil {
+		if err = rows.Err(); err != nil {
 			rows.Close()
 			return err
 		}
-		if err = json.Unmarshal([]byte(taskRaw), &task); err != nil {
-			rows.Close()
+		if err = rows.Close(); err != nil {
 			return err
 		}
-		tasks = append(tasks, task)
-	}
-	if err = rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	if err = rows.Close(); err != nil {
-		return err
-	}
-	for _, task := range tasks {
-		var exists int
-		if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM workflow_runs WHERE id=?)", task.ID).Scan(&exists); err != nil {
-			return err
+		for _, task := range tasks {
+			var exists int
+			if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM workflow_runs WHERE id=?)", task.ID).Scan(&exists); err != nil {
+				return err
+			}
+			if exists != 0 {
+				continue
+			}
+			runStatus, progress, runError, finishedAt := actorDirectoryAuditRunState(task)
+			startedAt := task.CreatedAt
+			if startedAt == "" {
+				startedAt = task.UpdatedAt
+			}
+			if runStatus == "running" {
+				finishedAt = ""
+			}
+			if _, err = tx.Exec(`INSERT INTO workflow_runs(id,workflow_id,workflow_version,status,trigger,source,candidate_count,created_at,started_at,finished_at,updated_at,error,progress_message)
+				VALUES(?,?,1,?,'manual',?,?,?,?,?,?,?,?)`, task.ID, ActorDirectoryAuditWorkflowID, runStatus, ActorDirectoryAuditRunSource, len(task.Directories), task.CreatedAt, startedAt, finishedAt, task.UpdatedAt, runError, progress); err != nil {
+				return err
+			}
 		}
-		if exists != 0 {
-			continue
-		}
-		runStatus, progress, runError, finishedAt := actorDirectoryAuditRunState(task)
-		startedAt := task.CreatedAt
-		if startedAt == "" {
-			startedAt = task.UpdatedAt
-		}
-		if runStatus == "running" {
-			finishedAt = ""
-		}
-		if _, err = tx.Exec(`INSERT INTO workflow_runs(id,workflow_id,workflow_version,status,trigger,source,candidate_count,created_at,started_at,finished_at,updated_at,error,progress_message)
-			VALUES(?,?,1,?,'manual',?,?,?,?,?,?,?,?)`, task.ID, ActorDirectoryAuditWorkflowID, runStatus, ActorDirectoryAuditRunSource, len(task.Directories), task.CreatedAt, startedAt, finishedAt, task.UpdatedAt, runError, progress); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
+		return nil
+	})
 }
 
 // EnsureDefaultWorkflow initializes the built-in starter workflow once. It is
@@ -222,32 +209,23 @@ func (s *Store) EnsureDefaultWorkflow() error {
 	if err := validateWorkflow(item); err != nil {
 		return err
 	}
-	item.Version = 1
-	item.UpdatedAt = stamp()
+	item.Version, item.UpdatedAt = 1, stamp()
 	raw, err := marshalWorkflow(item)
 	if err != nil {
 		return err
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var exists int
-	err = tx.QueryRow("SELECT 1 FROM workflows WHERE id=?", item.ID).Scan(&exists)
-	if err == nil {
-		return tx.Commit()
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	if _, err = tx.Exec("INSERT INTO workflows(id,name,enabled,version,snapshot_json,updated_at) VALUES(?,?,?,?,?,?)", item.ID, item.Name, item.Enabled, item.Version, string(raw), item.UpdatedAt); err != nil {
-		return err
-	}
-	if err = insertWorkflowVersion(tx, item, raw); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return s.withTx(func(tx *sql.Tx) error {
+		var exists int
+		if err := tx.QueryRow("SELECT 1 FROM workflows WHERE id=?", item.ID).Scan(&exists); err == nil {
+			return nil
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if _, err := tx.Exec("INSERT INTO workflows(id,name,enabled,version,snapshot_json,updated_at) VALUES(?,?,?,?,?,?)", item.ID, item.Name, item.Enabled, item.Version, string(raw), item.UpdatedAt); err != nil {
+			return err
+		}
+		return insertWorkflowVersion(tx, item, raw)
+	})
 }
 
 func (s *Store) GetWorkflow(id string) (Workflow, error) {
@@ -257,16 +235,11 @@ func (s *Store) GetWorkflow(id string) (Workflow, error) {
 	return scanWorkflow(s.db.QueryRow("SELECT snapshot_json FROM workflows WHERE id=?", id))
 }
 
-// CreateWorkflow assigns a durable id when the caller leaves it blank. A
-// caller-supplied id is accepted only when it follows the same bounded format
-// used by URL path ids.
 func (s *Store) CreateWorkflow(item Workflow) (Workflow, error) {
 	if item.ID == ActorDirectoryAuditWorkflowID || item.BuiltinType != "" {
 		return Workflow{}, ErrWorkflowUnavailable
 	}
-	if item.Trigger == "" {
-		item.Trigger = "media"
-	}
+	normalizeWorkflow(&item)
 	if item.ID == "" {
 		id, err := newWorkflowID("wf_")
 		if err != nil {
@@ -282,47 +255,34 @@ func (s *Store) CreateWorkflow(item Workflow) (Workflow, error) {
 		return Workflow{}, err
 	}
 	item.Name = strings.TrimSpace(item.Name)
-	item.Version = 1
-	item.UpdatedAt = stamp()
+	item.Version, item.UpdatedAt = 1, stamp()
 	raw, err := marshalWorkflow(item)
 	if err != nil {
 		return Workflow{}, err
 	}
-	tx, err := s.db.Begin()
+	err = s.withTx(func(tx *sql.Tx) error {
+		var exists int
+		if err := tx.QueryRow("SELECT 1 FROM workflows WHERE id=?", item.ID).Scan(&exists); err == nil {
+			return ErrWorkflowExists
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if _, err := tx.Exec("INSERT INTO workflows(id,name,enabled,version,snapshot_json,updated_at) VALUES(?,?,?,?,?,?)", item.ID, item.Name, item.Enabled, item.Version, string(raw), item.UpdatedAt); err != nil {
+			return err
+		}
+		return insertWorkflowVersion(tx, item, raw)
+	})
 	if err != nil {
-		return Workflow{}, err
-	}
-	defer tx.Rollback()
-	var exists int
-	err = tx.QueryRow("SELECT 1 FROM workflows WHERE id=?", item.ID).Scan(&exists)
-	if err == nil {
-		return Workflow{}, ErrWorkflowExists
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return Workflow{}, err
-	}
-	if _, err = tx.Exec("INSERT INTO workflows(id,name,enabled,version,snapshot_json,updated_at) VALUES(?,?,?,?,?,?)", item.ID, item.Name, item.Enabled, item.Version, string(raw), item.UpdatedAt); err != nil {
-		return Workflow{}, err
-	}
-	if err = insertWorkflowVersion(tx, item, raw); err != nil {
-		return Workflow{}, err
-	}
-	if err = tx.Commit(); err != nil {
 		return Workflow{}, err
 	}
 	return item, nil
 }
 
-// SaveWorkflow updates an existing workflow and appends one immutable
-// definition snapshot. The version supplied by clients is ignored; the store
-// increments the persisted version in the same transaction as the update.
 func (s *Store) SaveWorkflow(item Workflow) (Workflow, error) {
 	if item.ID == ActorDirectoryAuditWorkflowID || item.BuiltinType != "" {
 		return Workflow{}, ErrWorkflowUnavailable
 	}
-	if item.Trigger == "" {
-		item.Trigger = "media"
-	}
+	normalizeWorkflow(&item)
 	if !validWorkflowID(item.ID) {
 		return Workflow{}, fmt.Errorf("%w: invalid workflow id", ErrInvalidWorkflow)
 	}
@@ -331,91 +291,71 @@ func (s *Store) SaveWorkflow(item Workflow) (Workflow, error) {
 		return Workflow{}, err
 	}
 	item.Name = strings.TrimSpace(item.Name)
-	tx, err := s.db.Begin()
+	err := s.withTx(func(tx *sql.Tx) error {
+		var version int
+		var snapshot string
+		if err := tx.QueryRow("SELECT version,snapshot_json FROM workflows WHERE id=?", item.ID).Scan(&version, &snapshot); err != nil {
+			return err
+		}
+		var existing Workflow
+		if err := json.Unmarshal([]byte(snapshot), &existing); err != nil {
+			return err
+		}
+		if existing.BuiltinType != "" || existing.Deleted {
+			return ErrWorkflowUnavailable
+		}
+		item.Version, item.UpdatedAt = version+1, stamp()
+		raw, err := marshalWorkflow(item)
+		if err != nil {
+			return err
+		}
+		result, err := tx.Exec("UPDATE workflows SET name=?,enabled=?,version=?,snapshot_json=?,updated_at=? WHERE id=? AND version=?", item.Name, item.Enabled, item.Version, string(raw), item.UpdatedAt, item.ID, version)
+		if err != nil {
+			return err
+		}
+		if changed, err := result.RowsAffected(); err != nil {
+			return err
+		} else if changed != 1 {
+			return ErrConflict
+		}
+		return insertWorkflowVersion(tx, item, raw)
+	})
 	if err != nil {
-		return Workflow{}, err
-	}
-	defer tx.Rollback()
-	var version int
-	var snapshot string
-	if err = tx.QueryRow("SELECT version,snapshot_json FROM workflows WHERE id=?", item.ID).Scan(&version, &snapshot); err != nil {
-		return Workflow{}, err
-	}
-	var existing Workflow
-	if err = json.Unmarshal([]byte(snapshot), &existing); err != nil {
-		return Workflow{}, err
-	}
-	if existing.BuiltinType != "" {
-		return Workflow{}, ErrWorkflowUnavailable
-	}
-	if existing.Deleted {
-		return Workflow{}, ErrWorkflowUnavailable
-	}
-	item.Version = version + 1
-	item.UpdatedAt = stamp()
-	raw, err := marshalWorkflow(item)
-	if err != nil {
-		return Workflow{}, err
-	}
-	result, err := tx.Exec("UPDATE workflows SET name=?,enabled=?,version=?,snapshot_json=?,updated_at=? WHERE id=? AND version=?", item.Name, item.Enabled, item.Version, string(raw), item.UpdatedAt, item.ID, version)
-	if err != nil {
-		return Workflow{}, err
-	}
-	changed, err := result.RowsAffected()
-	if err != nil {
-		return Workflow{}, err
-	}
-	if changed != 1 {
-		return Workflow{}, ErrConflict
-	}
-	if err = insertWorkflowVersion(tx, item, raw); err != nil {
-		return Workflow{}, err
-	}
-	if err = tx.Commit(); err != nil {
 		return Workflow{}, err
 	}
 	return item, nil
 }
 
-// DeleteWorkflow archives the editable definition while keeping its pinned
-// versions and run history available for task detail pages.
 func (s *Store) DeleteWorkflow(id string) (Workflow, error) {
 	if !validWorkflowID(id) {
 		return Workflow{}, fmt.Errorf("%w: invalid workflow id", ErrInvalidWorkflow)
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return Workflow{}, err
-	}
-	defer tx.Rollback()
-	item, err := scanWorkflow(tx.QueryRow("SELECT snapshot_json FROM workflows WHERE id=?", id))
-	if err != nil {
-		return Workflow{}, err
-	}
-	if item.BuiltinType != "" {
-		return Workflow{}, ErrWorkflowUnavailable
-	}
-	if item.Deleted {
-		if err := tx.Commit(); err != nil {
-			return Workflow{}, err
+	var item Workflow
+	err := s.withTx(func(tx *sql.Tx) error {
+		var err error
+		item, err = scanWorkflow(tx.QueryRow("SELECT snapshot_json FROM workflows WHERE id=?", id))
+		if err != nil {
+			return err
 		}
-		return item, nil
-	}
-	item.Enabled = false
-	item.Deleted = true
-	item.Version++
-	item.UpdatedAt = stamp()
-	raw, err := marshalWorkflow(item)
+		if item.BuiltinType != "" {
+			return ErrWorkflowUnavailable
+		}
+		if item.Deleted {
+			return nil
+		}
+		item.Enabled, item.Deleted = false, true
+		item.Version++
+		item.UpdatedAt = stamp()
+		raw, err := marshalWorkflow(item)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.Exec("UPDATE workflows SET enabled=0,version=?,snapshot_json=?,updated_at=? WHERE id=?", item.Version, string(raw), item.UpdatedAt, id); err != nil {
+			return err
+		}
+		return insertWorkflowVersion(tx, item, raw)
+	})
 	if err != nil {
-		return Workflow{}, err
-	}
-	if _, err = tx.Exec("UPDATE workflows SET enabled=0,version=?,snapshot_json=?,updated_at=? WHERE id=?", item.Version, string(raw), item.UpdatedAt, id); err != nil {
-		return Workflow{}, err
-	}
-	if err = insertWorkflowVersion(tx, item, raw); err != nil {
-		return Workflow{}, err
-	}
-	if err = tx.Commit(); err != nil {
 		return Workflow{}, err
 	}
 	return item, nil
@@ -425,24 +365,9 @@ func (s *Store) WorkflowVersions(id string) ([]Workflow, error) {
 	if !validWorkflowID(id) {
 		return nil, fmt.Errorf("%w: invalid workflow id", ErrInvalidWorkflow)
 	}
-	rows, err := s.db.Query("SELECT snapshot_json FROM workflow_versions WHERE workflow_id=? ORDER BY version", id)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := make([]Workflow, 0)
-	for rows.Next() {
-		var raw string
-		if err = rows.Scan(&raw); err != nil {
-			return nil, err
-		}
-		var item Workflow
-		if err = json.Unmarshal([]byte(raw), &item); err != nil {
-			return nil, err
-		}
-		items = append(items, item)
-	}
-	return items, rows.Err()
+	return queryAll(s.db, "SELECT snapshot_json FROM workflow_versions WHERE workflow_id=? ORDER BY version", func(r *sql.Rows) (Workflow, error) {
+		return scanWorkflow(r)
+	}, id)
 }
 
 func (s *Store) GetWorkflowVersion(id string, version int) (Workflow, error) {
@@ -456,8 +381,6 @@ func (s *Store) CreateWorkflowRun(workflowID, trigger string) (WorkflowRun, erro
 	return s.CreateWorkflowRunWithSource(workflowID, trigger, "")
 }
 
-// CreateWorkflowRunWithSource records the source separately from the trigger
-// so existing trigger constraints remain compatible with older databases.
 func (s *Store) CreateWorkflowRunWithSource(workflowID, trigger, source string) (WorkflowRun, error) {
 	if !validWorkflowID(workflowID) {
 		return WorkflowRun{}, fmt.Errorf("%w: invalid workflow id", ErrInvalidWorkflow)
@@ -472,43 +395,40 @@ func (s *Store) CreateWorkflowRunWithSource(workflowID, trigger, source string) 
 	if err != nil {
 		return WorkflowRun{}, err
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return WorkflowRun{}, err
-	}
-	defer tx.Rollback()
-	var version int
-	var snapshot string
-	if err = tx.QueryRow("SELECT version,snapshot_json FROM workflows WHERE id=?", workflowID).Scan(&version, &snapshot); err != nil {
-		return WorkflowRun{}, err
-	}
-	var workflow Workflow
-	if err = json.Unmarshal([]byte(snapshot), &workflow); err != nil {
-		return WorkflowRun{}, err
-	}
-	normalizeWorkflow(&workflow)
-	if !workflow.Enabled || workflow.Trigger != "media" || (trigger == "schedule" && !workflow.Scan.Enabled) || (source == "aria2" && !workflow.Scan.Aria2Completed) {
-		return WorkflowRun{}, ErrWorkflowUnavailable
-	}
-	now := stamp()
-	directoryConfig, configErr := s.workflowDirectoryConfig(tx)
-	if configErr != nil {
-		return WorkflowRun{}, configErr
-	}
-	encodedDirectoryConfig := ""
-	if directoryConfig.Configured {
-		encoded, encodeErr := json.Marshal(directoryConfig)
-		if encodeErr != nil {
-			return WorkflowRun{}, encodeErr
+	var run WorkflowRun
+	err = s.withTx(func(tx *sql.Tx) error {
+		var version int
+		var snapshot string
+		if err := tx.QueryRow("SELECT version,snapshot_json FROM workflows WHERE id=?", workflowID).Scan(&version, &snapshot); err != nil {
+			return err
 		}
-		encodedDirectoryConfig = string(encoded)
-	}
-	run := WorkflowRun{ID: id, WorkflowID: workflowID, WorkflowVersion: version, Status: "pending", Trigger: trigger, Source: source, DirectoryConfig: directoryConfig, CreatedAt: now, UpdatedAt: now}
-	if _, err = tx.Exec(`INSERT INTO workflow_runs(id,workflow_id,workflow_version,status,trigger,source,candidate_count,created_at,updated_at,directory_config_json)
-		VALUES(?,?,?,'pending',?,?,0,?,?,?)`, run.ID, run.WorkflowID, run.WorkflowVersion, run.Trigger, run.Source, run.CreatedAt, run.UpdatedAt, encodedDirectoryConfig); err != nil {
-		return WorkflowRun{}, err
-	}
-	if err = tx.Commit(); err != nil {
+		var workflow Workflow
+		if err := json.Unmarshal([]byte(snapshot), &workflow); err != nil {
+			return err
+		}
+		normalizeWorkflow(&workflow)
+		if !workflow.Enabled || workflow.Trigger != "media" || (trigger == "schedule" && !workflow.Scan.Enabled) || (source == "aria2" && !workflow.Scan.Aria2Completed) {
+			return ErrWorkflowUnavailable
+		}
+		directoryConfig, err := s.workflowDirectoryConfig(tx)
+		if err != nil {
+			return err
+		}
+		encodedDirectoryConfig := ""
+		if directoryConfig.Configured {
+			encoded, encodeErr := json.Marshal(directoryConfig)
+			if encodeErr != nil {
+				return encodeErr
+			}
+			encodedDirectoryConfig = string(encoded)
+		}
+		now := stamp()
+		run = WorkflowRun{ID: id, WorkflowID: workflowID, WorkflowVersion: version, Status: "pending", Trigger: trigger, Source: source, DirectoryConfig: directoryConfig, CreatedAt: now, UpdatedAt: now}
+		_, err = tx.Exec(`INSERT INTO workflow_runs(id,workflow_id,workflow_version,status,trigger,source,candidate_count,created_at,updated_at,directory_config_json)
+			VALUES(?,?,?,'pending',?,?,0,?,?,?)`, run.ID, run.WorkflowID, run.WorkflowVersion, run.Trigger, run.Source, run.CreatedAt, run.UpdatedAt, encodedDirectoryConfig)
+		return err
+	})
+	if err != nil {
 		return WorkflowRun{}, err
 	}
 	return run, nil
@@ -541,18 +461,14 @@ func (s *Store) StartWorkflowRun(id string) error {
 	if err != nil {
 		return err
 	}
-	changed, err := result.RowsAffected()
-	if err != nil {
+	if changed, err := result.RowsAffected(); err != nil {
 		return err
-	}
-	if changed != 1 {
+	} else if changed != 1 {
 		return ErrWorkflowConflict
 	}
 	return nil
 }
 
-// ReopenWorkflowRun returns a finished run to running when one of its
-// candidates has durably entered pending state for an explicit retry.
 func (s *Store) ReopenWorkflowRun(id string) error {
 	if !validWorkflowID(id) {
 		return fmt.Errorf("%w: invalid workflow run id", ErrInvalidWorkflow)
@@ -564,12 +480,8 @@ func (s *Store) ReopenWorkflowRun(id string) error {
 	if err != nil {
 		return err
 	}
-	changed, err := result.RowsAffected()
-	if err != nil {
+	if changed, err := result.RowsAffected(); err != nil || changed == 1 {
 		return err
-	}
-	if changed == 1 {
-		return nil
 	}
 	run, err := s.GetWorkflowRun(id)
 	if err != nil {
@@ -589,30 +501,9 @@ func (s *Store) ListWorkflowRuns(workflowID string, limit, offset int) ([]Workfl
 	if err := s.db.QueryRow("SELECT 1 FROM workflows WHERE id=?", workflowID).Scan(&exists); err != nil {
 		return nil, 0, err
 	}
-	var total int
-	if err := s.db.QueryRow("SELECT COUNT(*) FROM workflow_runs WHERE workflow_id=?", workflowID).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-	rows, err := s.db.Query(`SELECT `+workflowRunColumns+`
-		FROM workflow_runs WHERE workflow_id=? ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?`, workflowID, limit, offset)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer rows.Close()
-	items := make([]WorkflowRun, 0)
-	for rows.Next() {
-		item, err := scanWorkflowRun(rows)
-		if err != nil {
-			return nil, 0, err
-		}
-		items = append(items, item)
-	}
-	return items, total, rows.Err()
+	return s.ListAllWorkflowRuns(workflowID, limit, offset)
 }
 
-// ListAllWorkflowRuns returns recent task runs across workflows, optionally
-// scoped to one workflow. Deleted workflows remain represented by their run
-// records so users can still inspect and close historical tasks.
 func (s *Store) ListAllWorkflowRuns(workflowID string, limit, offset int) ([]WorkflowRun, int, error) {
 	if workflowID != "" && !validWorkflowID(workflowID) || limit < 1 || limit > 200 || offset < 0 {
 		return nil, 0, fmt.Errorf("%w: invalid workflow run query", ErrInvalidWorkflow)
@@ -628,20 +519,10 @@ func (s *Store) ListAllWorkflowRuns(workflowID string, limit, offset int) ([]Wor
 		return nil, 0, err
 	}
 	queryArgs := append(append([]any(nil), args...), limit, offset)
-	rows, err := s.db.Query(`SELECT `+workflowRunColumns+` FROM workflow_runs`+where+` ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?`, queryArgs...)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer rows.Close()
-	items := make([]WorkflowRun, 0)
-	for rows.Next() {
-		item, scanErr := scanWorkflowRun(rows)
-		if scanErr != nil {
-			return nil, 0, scanErr
-		}
-		items = append(items, item)
-	}
-	return items, total, rows.Err()
+	items, err := queryAll(s.db, `SELECT `+workflowRunColumns+` FROM workflow_runs`+where+` ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?`, func(r *sql.Rows) (WorkflowRun, error) {
+		return scanWorkflowRun(r)
+	}, queryArgs...)
+	return items, total, err
 }
 
 func (s *Store) GetWorkflowRun(id string) (WorkflowRun, error) {
@@ -651,153 +532,132 @@ func (s *Store) GetWorkflowRun(id string) (WorkflowRun, error) {
 	return scanWorkflowRun(s.db.QueryRow(`SELECT `+workflowRunColumns+` FROM workflow_runs WHERE id=?`, id))
 }
 
-// CancelWorkflowRun closes one complete workflow run, its candidates, and all
-// operations attached to those candidates. Active operations are marked
-// cancelled; terminal operation outcomes and their audit data are preserved.
 func (s *Store) CancelWorkflowRun(id string) (WorkflowRunCancellation, error) {
 	if !validWorkflowID(id) {
 		return WorkflowRunCancellation{}, fmt.Errorf("%w: invalid workflow run id", ErrInvalidWorkflow)
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return WorkflowRunCancellation{}, err
-	}
-	defer tx.Rollback()
+	var cancellation WorkflowRunCancellation
+	alreadyCancelled := false
+	err := s.withTx(func(tx *sql.Tx) error {
+		var status string
+		if err := tx.QueryRow(`SELECT status FROM workflow_runs WHERE id=?`, id).Scan(&status); err != nil {
+			return err
+		}
+		if status == "cancelled" {
+			alreadyCancelled = true
+			return nil
+		}
+		if status == "succeeded" {
+			var openCandidates int
+			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM workflow_candidates WHERE run_id=? AND status NOT IN ('succeeded','skipped','cancelled'))`, id).Scan(&openCandidates); err != nil {
+				return err
+			}
+			if openCandidates == 0 {
+				return ErrWorkflowConflict
+			}
+		}
+		if status != "pending" && status != "running" && status != "failed" && status != "succeeded" {
+			return ErrWorkflowConflict
+		}
 
-	var status string
-	if err = tx.QueryRow(`SELECT status FROM workflow_runs WHERE id=?`, id).Scan(&status); err != nil {
-		return WorkflowRunCancellation{}, err
-	}
-	if status == "cancelled" {
-		if err = tx.Commit(); err != nil {
-			return WorkflowRunCancellation{}, err
+		rows, err := tx.Query(`WITH RECURSIVE related(id,status,inbox_closed_at) AS (
+			SELECT o.id,o.status,o.inbox_closed_at FROM operations o
+			WHERE o.workflow_candidate_id IN (SELECT id FROM workflow_candidates WHERE run_id=?)
+				OR o.group_id IN (SELECT id FROM workflow_candidates WHERE run_id=?)
+				OR o.id IN (SELECT operation_id FROM workflow_candidates WHERE run_id=? AND operation_id!='')
+			UNION
+			SELECT child.id,child.status,child.inbox_closed_at FROM operations child JOIN related parent ON child.retry_of=parent.id
+		)
+		SELECT id,status,inbox_closed_at FROM related ORDER BY id`, id, id, id)
+		if err != nil {
+			return err
 		}
-		run, getErr := s.GetWorkflowRun(id)
-		return WorkflowRunCancellation{Run: run}, getErr
-	}
-	if status == "succeeded" {
-		var openCandidates int
-		if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM workflow_candidates WHERE run_id=? AND status NOT IN ('succeeded','skipped','cancelled'))`, id).Scan(&openCandidates); err != nil {
-			return WorkflowRunCancellation{}, err
+		type relatedOperation struct{ id, status, inboxClosedAt string }
+		operations := make([]relatedOperation, 0)
+		for rows.Next() {
+			var op relatedOperation
+			if err = rows.Scan(&op.id, &op.status, &op.inboxClosedAt); err != nil {
+				rows.Close()
+				return err
+			}
+			operations = append(operations, op)
 		}
-		if openCandidates == 0 {
-			return WorkflowRunCancellation{}, ErrWorkflowConflict
-		}
-	}
-	if status != "pending" && status != "running" && status != "failed" && status != "succeeded" {
-		return WorkflowRunCancellation{}, ErrWorkflowConflict
-	}
-
-	rows, err := tx.Query(`WITH RECURSIVE related(id,status,inbox_closed_at) AS (
-		SELECT o.id,o.status,o.inbox_closed_at FROM operations o
-		WHERE o.workflow_candidate_id IN (SELECT id FROM workflow_candidates WHERE run_id=?)
-			OR o.group_id IN (SELECT id FROM workflow_candidates WHERE run_id=?)
-			OR o.id IN (SELECT operation_id FROM workflow_candidates WHERE run_id=? AND operation_id!='')
-		UNION
-		SELECT child.id,child.status,child.inbox_closed_at FROM operations child JOIN related parent ON child.retry_of=parent.id
-	)
-	SELECT id,status,inbox_closed_at FROM related ORDER BY id`, id, id, id)
-	if err != nil {
-		return WorkflowRunCancellation{}, err
-	}
-	type relatedOperation struct{ id, status, inboxClosedAt string }
-	operations := make([]relatedOperation, 0)
-	for rows.Next() {
-		var operation relatedOperation
-		if err = rows.Scan(&operation.id, &operation.status, &operation.inboxClosedAt); err != nil {
+		if err = rows.Err(); err != nil {
 			rows.Close()
-			return WorkflowRunCancellation{}, err
+			return err
 		}
-		operations = append(operations, operation)
-	}
-	if err = rows.Err(); err != nil {
-		rows.Close()
-		return WorkflowRunCancellation{}, err
-	}
-	if err = rows.Close(); err != nil {
-		return WorkflowRunCancellation{}, err
-	}
+		if err = rows.Close(); err != nil {
+			return err
+		}
 
-	now := stamp()
-	message := "用户关闭了整次流程任务"
-	updated, err := tx.Exec(`UPDATE workflow_runs SET status='cancelled',progress_message='',next_check_at='',
-		started_at=CASE WHEN started_at='' THEN ? ELSE started_at END,finished_at=?,updated_at=?,error=?
-		WHERE id=? AND status=?`, now, now, now, message, id, status)
-	if err != nil {
-		return WorkflowRunCancellation{}, err
-	}
-	changed, err := updated.RowsAffected()
-	if err != nil {
-		return WorkflowRunCancellation{}, err
-	}
-	if changed != 1 {
-		return WorkflowRunCancellation{}, ErrWorkflowConflict
-	}
+		now := stamp()
+		message := "用户关闭了整次流程任务"
+		updated, err := tx.Exec(`UPDATE workflow_runs SET status='cancelled',progress_message='',next_check_at='',
+			started_at=CASE WHEN started_at='' THEN ? ELSE started_at END,finished_at=?,updated_at=?,error=?
+			WHERE id=? AND status=?`, now, now, now, message, id, status)
+		if err != nil {
+			return err
+		}
+		if changed, err := updated.RowsAffected(); err != nil {
+			return err
+		} else if changed != 1 {
+			return ErrWorkflowConflict
+		}
 
-	cancellation := WorkflowRunCancellation{}
-	for _, operation := range operations {
-		if operation.status == "pending" || operation.status == "running" {
-			result, updateErr := tx.Exec(`UPDATE operations SET status='cancelled',error_code='workflow_run_cancelled',error_message=?,inbox_closed_at=CASE WHEN inbox_closed_at='' THEN ? ELSE inbox_closed_at END,updated_at=? WHERE id=? AND status IN ('pending','running')`, message, now, now, operation.id)
-			if updateErr != nil {
-				return WorkflowRunCancellation{}, updateErr
+		for _, op := range operations {
+			opChanged := int64(0)
+			if op.status == "pending" || op.status == "running" {
+				result, updateErr := tx.Exec(`UPDATE operations SET status='cancelled',error_code='workflow_run_cancelled',error_message=?,inbox_closed_at=CASE WHEN inbox_closed_at='' THEN ? ELSE inbox_closed_at END,updated_at=? WHERE id=? AND status IN ('pending','running')`, message, now, now, op.id)
+				if updateErr != nil {
+					return updateErr
+				}
+				if opChanged, err = result.RowsAffected(); err != nil {
+					return err
+				}
+				cancellation.CancelledOperationCount += int(opChanged)
+				if op.inboxClosedAt == "" && opChanged == 1 {
+					cancellation.ClosedOperationCount++
+				}
 			}
-			operationChanged, rowsErr := result.RowsAffected()
-			if rowsErr != nil {
-				return WorkflowRunCancellation{}, rowsErr
-			}
-			cancellation.CancelledOperationCount += int(operationChanged)
-			if operation.inboxClosedAt == "" && operationChanged == 1 {
-				cancellation.ClosedOperationCount++
-			}
-			if operation.inboxClosedAt == "" && operationChanged == 0 {
-				closed, closeErr := tx.Exec(`UPDATE operations SET inbox_closed_at=?,updated_at=? WHERE id=? AND inbox_closed_at=''`, now, now, operation.id)
+			if op.inboxClosedAt == "" && opChanged == 0 {
+				closed, closeErr := tx.Exec(`UPDATE operations SET inbox_closed_at=?,updated_at=? WHERE id=? AND inbox_closed_at=''`, now, now, op.id)
 				if closeErr != nil {
-					return WorkflowRunCancellation{}, closeErr
+					return closeErr
 				}
-				closedRows, rowsErr := closed.RowsAffected()
-				if rowsErr != nil {
-					return WorkflowRunCancellation{}, rowsErr
+				if closedRows, rowsErr := closed.RowsAffected(); rowsErr != nil {
+					return rowsErr
+				} else {
+					cancellation.ClosedOperationCount += int(closedRows)
 				}
-				cancellation.ClosedOperationCount += int(closedRows)
 			}
-		} else if operation.inboxClosedAt == "" {
-			closed, closeErr := tx.Exec(`UPDATE operations SET inbox_closed_at=?,updated_at=? WHERE id=? AND inbox_closed_at=''`, now, now, operation.id)
-			if closeErr != nil {
-				return WorkflowRunCancellation{}, closeErr
-			}
-			closedRows, rowsErr := closed.RowsAffected()
-			if rowsErr != nil {
-				return WorkflowRunCancellation{}, rowsErr
-			}
-			if closedRows > 0 {
-				cancellation.ClosedOperationCount += int(closedRows)
+			if _, err = tx.Exec(`INSERT INTO operation_events(operation_id,type,message,created_at) VALUES(?,'workflow_run_cancelled',?,?)`, op.id, message+"；操作历史与既有结果保留", now); err != nil {
+				return err
 			}
 		}
-		if _, err = tx.Exec(`INSERT INTO operation_events(operation_id,type,message,created_at) VALUES(?,'workflow_run_cancelled',?,?)`, operation.id, message+"；操作历史与既有结果保留", now); err != nil {
-			return WorkflowRunCancellation{}, err
-		}
-	}
 
-	updated, err = tx.Exec(`UPDATE workflow_candidates SET status='cancelled',
-		error=CASE WHEN status IN ('discovered','pending','running','needs_confirmation') THEN ? ELSE error END,updated_at=?
-		WHERE run_id=? AND status NOT IN ('succeeded','skipped','cancelled')`, message, now, id)
+		updated, err = tx.Exec(`UPDATE workflow_candidates SET status='cancelled',
+			error=CASE WHEN status IN ('discovered','pending','running','needs_confirmation') THEN ? ELSE error END,updated_at=?
+			WHERE run_id=? AND status NOT IN ('succeeded','skipped','cancelled')`, message, now, id)
+		if err != nil {
+			return err
+		}
+		changed, err := updated.RowsAffected()
+		if err != nil {
+			return err
+		}
+		cancellation.CancelledCandidateCount = int(changed)
+		_, err = tx.Exec(`UPDATE workflow_aria2_events SET status='failed',error=? WHERE run_id=? AND status='pending'`, message, id)
+		return err
+	})
 	if err != nil {
-		return WorkflowRunCancellation{}, err
-	}
-	changed, err = updated.RowsAffected()
-	if err != nil {
-		return WorkflowRunCancellation{}, err
-	}
-	cancellation.CancelledCandidateCount = int(changed)
-	if _, err = tx.Exec(`UPDATE workflow_aria2_events SET status='failed',error=? WHERE run_id=? AND status='pending'`, message, id); err != nil {
-		return WorkflowRunCancellation{}, err
-	}
-	if err = tx.Commit(); err != nil {
 		return WorkflowRunCancellation{}, err
 	}
 	cancellation.Run, err = s.GetWorkflowRun(id)
 	if err != nil {
 		return WorkflowRunCancellation{}, err
+	}
+	if alreadyCancelled {
+		return WorkflowRunCancellation{Run: cancellation.Run}, nil
 	}
 	return cancellation, nil
 }
@@ -812,12 +672,8 @@ func (s *Store) FinishWorkflowRun(id, status string, candidateCount int, runErro
 	if err != nil {
 		return err
 	}
-	changed, err := result.RowsAffected()
-	if err != nil {
+	if changed, err := result.RowsAffected(); err != nil || changed == 1 {
 		return err
-	}
-	if changed == 1 {
-		return nil
 	}
 	var exists int
 	if err := s.db.QueryRow("SELECT 1 FROM workflow_runs WHERE id=?", id).Scan(&exists); err != nil {
@@ -826,8 +682,6 @@ func (s *Store) FinishWorkflowRun(id, status string, candidateCount int, runErro
 	return ErrWorkflowConflict
 }
 
-// UpdateWorkflowRunProgress records why an unfinished run remains open and
-// when the scheduler should look at it again. Empty values clear the wait.
 func (s *Store) UpdateWorkflowRunProgress(id, message, nextCheckAt string) error {
 	if !validWorkflowID(id) || len(message) > 1000 || len(nextCheckAt) > 64 {
 		return fmt.Errorf("%w: invalid workflow run progress", ErrInvalidWorkflow)
@@ -838,8 +692,7 @@ func (s *Store) UpdateWorkflowRunProgress(id, message, nextCheckAt string) error
 	if err != nil {
 		return err
 	}
-	changed, err := result.RowsAffected()
-	if err != nil || changed == 1 {
+	if changed, err := result.RowsAffected(); err != nil || changed == 1 {
 		return err
 	}
 	var status string
@@ -931,10 +784,8 @@ func validateWorkflow(item Workflow) error {
 		if step.Kind == "files.apply" {
 			lastApplyIndex = i
 		}
-		if step.Kind == "subtitles.search" {
-			if lastSubtitleSearchIndex < 0 {
-				lastSubtitleSearchIndex = i
-			}
+		if step.Kind == "subtitles.search" && lastSubtitleSearchIndex < 0 {
+			lastSubtitleSearchIndex = i
 		}
 		if step.Mode != "automatic" && step.Mode != "confirm" {
 			return fmt.Errorf("%w: unsupported step mode %q", ErrInvalidWorkflow, step.Mode)
@@ -966,12 +817,8 @@ func validateWorkflow(item Workflow) error {
 }
 
 func marshalWorkflow(item Workflow) ([]byte, error) {
-	// Normalize the name and step ids once so the persisted snapshot and the
-	// validated data agree even when callers include surrounding whitespace.
 	item.Name = strings.TrimSpace(item.Name)
-	if item.Trigger == "" {
-		item.Trigger = "media"
-	}
+	normalizeWorkflow(&item)
 	for i := range item.Steps {
 		item.Steps[i].ID = strings.TrimSpace(item.Steps[i].ID)
 		if len(item.Steps[i].Config) == 0 {
