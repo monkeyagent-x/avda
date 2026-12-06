@@ -2,6 +2,8 @@ package magnets
 
 import (
 	"context"
+	"encoding/base32"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -123,5 +125,195 @@ func TestSearchRejectsInvalidNumber(t *testing.T) {
 	client := NewClient(nil)
 	if _, err := client.Search(context.Background(), "not a number"); err == nil {
 		t.Fatal("expected invalid number")
+	}
+}
+
+func TestBase32AndHexSameBTIHMergeAcrossSources(t *testing.T) {
+	rawHex := "0123456789abcdef0123456789abcdef01234567"
+	rawBytes, err := hex.DecodeString(rawHex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base32Hash := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(rawBytes)
+	mixedBase32 := strings.ToLower(base32Hash[:10]) + base32Hash[10:]
+	ns := defaultSukebeiURL + "/xmlns/nyaa"
+
+	bt4g := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`<rss><channel><item><title>ABP-123 HD</title><link>magnet:?xt=urn:btih:` + mixedBase32 + `&amp;dn=ABP-123</link><description><![CDATA[ABP-123 HD<br>2.5GB]]></description></item></channel></rss>`))
+	}))
+	defer bt4g.Close()
+
+	sukebei := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`<rss xmlns:nyaa="` + ns + `"><channel><item><title>ABP-123 Sub</title><guid>` + defaultSukebeiURL + `/view/42</guid><nyaa:seeders>12</nyaa:seeders><nyaa:infoHash>` + strings.ToUpper(rawHex) + `</nyaa:infoHash><nyaa:size>2.5 GiB</nyaa:size></item></channel></rss>`))
+	}))
+	defer sukebei.Close()
+
+	client := NewClient(nil)
+	client.bt4gURL = bt4g.URL
+	client.sukebeiURL = sukebei.URL
+
+	result, err := client.Search(context.Background(), "abp-123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Number != "ABP-123" || len(result.Items) != 1 {
+		t.Fatalf("expected 1 merged hit for Base32+Hex BTIH, got %+v", result)
+	}
+	hit := result.Items[0]
+	if hit.InfoHash != rawHex || hit.ID != rawHex {
+		t.Fatalf("expected canonical hex %s, got hash=%s id=%s", rawHex, hit.InfoHash, hit.ID)
+	}
+	if len(hit.Sources) != 2 || hit.Sources[0].ID != "bt4g" || hit.Sources[1].ID != "sukebei" {
+		t.Fatalf("expected both sources merged, got %+v", hit.Sources)
+	}
+	if hit.Seeders == nil || *hit.Seeders != 12 {
+		t.Fatalf("expected higher seeder count 12, got %+v", hit.Seeders)
+	}
+}
+
+func TestDifferentBTIHSameTitleAndBoundaryNonOverlap(t *testing.T) {
+	hashA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	hashB := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	hashOther := "cccccccccccccccccccccccccccccccccccccccc"
+	ns := defaultSukebeiURL + "/xmlns/nyaa"
+
+	bt4g := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`<rss><channel>
+<item><title>ABP-123</title><link>magnet:?xt=urn:btih:` + hashA + `</link><description><![CDATA[ABP-123<br>1.5GB]]></description></item>
+<item><title>ABP-123</title><link>magnet:?xt=urn:btih:` + hashB + `</link><description><![CDATA[ABP-123<br>3.0GB]]></description></item>
+<item><title>ABP-1234</title><link>magnet:?xt=urn:btih:` + hashOther + `</link><description><![CDATA[ABP-1234<br>4.0GB]]></description></item>
+</channel></rss>`))
+	}))
+	defer bt4g.Close()
+
+	sukebei := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`<rss xmlns:nyaa="` + ns + `"><channel></channel></rss>`))
+	}))
+	defer sukebei.Close()
+
+	client := NewClient(nil)
+	client.bt4gURL = bt4g.URL
+	client.sukebeiURL = sukebei.URL
+
+	result, err := client.Search(context.Background(), "ABP-123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Items) != 2 {
+		t.Fatalf("expected 2 distinct BTIH hits (excluding ABP-1234), got %+v", result.Items)
+	}
+	if result.Items[0].InfoHash == result.Items[1].InfoHash {
+		t.Fatalf("expected distinct info hashes, got %+v", result.Items)
+	}
+}
+
+func TestMalformedEntriesSkippedWithoutDroppingValidHits(t *testing.T) {
+	validHex := "1111111111222222222233333333334444444444"
+	ns := defaultSukebeiURL + "/xmlns/nyaa"
+	bt4gBody := []byte(`<rss><channel>
+<item><title>ABP-123 missing hash</title><link>magnet:?xt=urn:btih:</link></item>
+<item><title>ABP-123 short hash</title><link>magnet:?xt=urn:btih:12345</link></item>
+<item><title>ABP-123 invalid chars</title><link>magnet:?xt=urn:btih:zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz</link></item>
+<item><title></title><link>magnet:?xt=urn:btih:` + validHex + `</link></item>
+<item><title>ABP-123 valid</title><link>magnet:?xt=urn:btih:` + validHex + `</link><description><![CDATA[ABP-123 valid<br>1.2GB]]></description></item>
+</channel></rss>`)
+	hits := parseBT4G(bt4gBody, numberPattern("ABP-123"))
+	if len(hits) != 1 || hits[0].InfoHash != validHex {
+		t.Fatalf("expected 1 valid bt4g hit after skipping malformed items, got %+v", hits)
+	}
+
+	sukebeiBody := []byte(`<rss xmlns:nyaa="` + ns + `"><channel>
+<item><title>ABP-123 bad hash</title><nyaa:infoHash>not-a-valid-hash</nyaa:infoHash></item>
+<item><title>ABP-123 valid</title><nyaa:infoHash>` + strings.ToUpper(validHex) + `</nyaa:infoHash><nyaa:seeders>3</nyaa:seeders><nyaa:size>1.5 GiB</nyaa:size></item>
+</channel></rss>`)
+	sHits := parseSukebei(sukebeiBody, numberPattern("ABP-123"))
+	if len(sHits) != 1 || sHits[0].InfoHash != validHex {
+		t.Fatalf("expected 1 valid sukebei hit after skipping malformed items, got %+v", sHits)
+	}
+}
+
+func TestSearchEmptyAndFailureStates(t *testing.T) {
+	ns := defaultSukebeiURL + "/xmlns/nyaa"
+	emptyRSS := `<rss xmlns:nyaa="` + ns + `"><channel></channel></rss>`
+	okBT4GRSS := `<rss><channel><item><title>ABP-123</title><link>magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567</link><description><![CDATA[ABP-123<br>1GB]]></description></item></channel></rss>`
+
+	cases := []struct {
+		name          string
+		bt4gStatus    int
+		bt4gBody      string
+		sukebeiStatus int
+		sukebeiBody   string
+		wantItems     int
+		wantBT4G      string
+		wantSukebei   string
+	}{
+		{"both_empty", http.StatusOK, emptyRSS, http.StatusOK, emptyRSS, 0, "empty", "empty"},
+		{"ok_and_error", http.StatusOK, okBT4GRSS, http.StatusServiceUnavailable, "", 1, "ok", "error"},
+		{"empty_and_error", http.StatusOK, emptyRSS, http.StatusBadGateway, "", 0, "empty", "error"},
+		{"all_error", http.StatusBadGateway, "", http.StatusServiceUnavailable, "", 0, "error", "error"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bt4g := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.bt4gStatus)
+				_, _ = w.Write([]byte(tc.bt4gBody))
+			}))
+			defer bt4g.Close()
+
+			sukebei := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.sukebeiStatus)
+				_, _ = w.Write([]byte(tc.sukebeiBody))
+			}))
+			defer sukebei.Close()
+
+			client := NewClient(nil)
+			client.bt4gURL = bt4g.URL
+			client.sukebeiURL = sukebei.URL
+
+			res, err := client.Search(context.Background(), "ABP-123")
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if res.Items == nil || len(res.Items) != tc.wantItems {
+				t.Fatalf("expected %d items (non-nil), got %#v", tc.wantItems, res.Items)
+			}
+			if len(res.Sources) != 2 || res.Sources[0].Status != tc.wantBT4G || res.Sources[1].Status != tc.wantSukebei {
+				t.Fatalf("unexpected sources: %+v", res.Sources)
+			}
+		})
+	}
+}
+
+func TestSearchQueryPassesFreeTextKeyword(t *testing.T) {
+	var bt4gQ, sukebeiQ string
+	hash := "abcdef0123456789abcdef0123456789abcdef01"
+	ns := defaultSukebeiURL + "/xmlns/nyaa"
+
+	bt4g := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bt4gQ = r.URL.Query().Get("q")
+		_, _ = w.Write([]byte(`<rss><channel><item><title>Sample Keyword 1080p Pack</title><link>magnet:?xt=urn:btih:` + hash + `</link><description><![CDATA[Sample Keyword 1080p<br>2GB]]></description></item></channel></rss>`))
+	}))
+	defer bt4g.Close()
+
+	sukebei := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sukebeiQ = r.URL.Query().Get("q")
+		_, _ = w.Write([]byte(`<rss xmlns:nyaa="` + ns + `"><channel></channel></rss>`))
+	}))
+	defer sukebei.Close()
+
+	client := NewClient(nil)
+	client.bt4gURL = bt4g.URL
+	client.sukebeiURL = sukebei.URL
+
+	res, err := client.SearchQuery(context.Background(), "sample keyword 1080p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bt4gQ != "sample keyword 1080p" || sukebeiQ != "sample keyword 1080p" {
+		t.Fatalf("expected keyword passed to both sources, got bt4g=%q sukebei=%q", bt4gQ, sukebeiQ)
+	}
+	if res.Number != "" || res.Query != "sample keyword 1080p" || len(res.Items) != 1 {
+		t.Fatalf("unexpected SearchQuery result: %+v", res)
 	}
 }

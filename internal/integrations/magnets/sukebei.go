@@ -29,8 +29,8 @@ func parseSukebei(body []byte, matcher *stringMatcher) []Hit {
 	hits := make([]Hit, 0, len(feed.Items))
 	for _, item := range feed.Items {
 		title := cleanTitle(item.Title)
-		hash := strings.ToLower(strings.TrimSpace(item.InfoHash))
-		if title == "" || !matcher.matches(title) || !validHash(hash) {
+		hash, ok := normalizeInfoHash(item.InfoHash)
+		if title == "" || !matcher.matches(title) || !ok {
 			continue
 		}
 		sizeLabel, sizeBytes := parseSize(item.Size)

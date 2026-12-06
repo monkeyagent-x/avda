@@ -1,6 +1,8 @@
 package magnets
 
 import (
+	"encoding/base32"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"testing"
@@ -55,5 +57,30 @@ func TestPropertyNumberPatternMatchesHyphenOptionalForms(t *testing.T) {
 	}
 	if err := quick.Check(prop, &quick.Config{MaxCount: 1000}); err != nil {
 		t.Fatalf("magnet number matcher property failed: %v", err)
+	}
+}
+
+func TestPropertyBase32AndHexBTIHNormalizeIdentically(t *testing.T) {
+	prop := func(raw [20]byte) bool {
+		expectedHex := hex.EncodeToString(raw[:])
+		upperHex := strings.ToUpper(expectedHex)
+		upperB32 := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(raw[:])
+		lowerB32 := strings.ToLower(upperB32)
+		mixedB32 := upperB32[:16] + lowerB32[16:]
+
+		for _, candidate := range []string{expectedHex, upperHex, upperB32, lowerB32, mixedB32} {
+			got, ok := normalizeInfoHash(candidate)
+			if !ok || got != expectedHex {
+				return false
+			}
+			_, parsedHash, ok := parseMagnet("magnet:?xt=urn:btih:" + candidate + "&dn=ABP-123")
+			if !ok || parsedHash != expectedHex {
+				return false
+			}
+		}
+		return true
+	}
+	if err := quick.Check(prop, &quick.Config{MaxCount: 1000}); err != nil {
+		t.Fatalf("base32/hex BTIH normalization property failed: %v", err)
 	}
 }

@@ -139,7 +139,7 @@ func (c *Client) searchQuery(ctx context.Context, query, number string) (Result,
 		wg.Add(1)
 		go func(i int, id, label string, search func(context.Context, string, *stringMatcher) ([]Hit, error)) {
 			defer wg.Done()
-			hits, err := search(ctx, number, pattern)
+			hits, err := search(ctx, query, pattern)
 			found[i] = sourceOutcome{id: id, label: label, hits: hits, err: err}
 		}(i, source.id, source.label, source.search)
 	}

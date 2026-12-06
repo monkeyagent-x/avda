@@ -1,6 +1,8 @@
 package magnets
 
 import (
+	"encoding/base32"
+	"encoding/hex"
 	"net/url"
 	"regexp"
 	"sort"
@@ -91,31 +93,36 @@ func parseMagnet(raw string) (string, string, bool) {
 	if len(xt) <= len(prefix) || !strings.EqualFold(xt[:len(prefix)], prefix) {
 		return "", "", false
 	}
-	hash := xt[len(prefix):]
-	if !validHash(hash) {
+	hash, ok := normalizeInfoHash(xt[len(prefix):])
+	if !ok {
 		return "", "", false
 	}
-	return raw, strings.ToLower(hash), true
+	return raw, hash, true
 }
 
-func validHash(hash string) bool {
+func normalizeInfoHash(raw string) (string, bool) {
+	hash := strings.TrimSpace(raw)
 	if len(hash) == 40 {
 		for _, r := range hash {
 			if !isHex(r) {
-				return false
+				return "", false
 			}
 		}
-		return true
+		return strings.ToLower(hash), true
 	}
 	if len(hash) == 32 {
 		for _, r := range hash {
 			if !isBase32(r) {
-				return false
+				return "", false
 			}
 		}
-		return true
+		decoded, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(strings.ToUpper(hash))
+		if err != nil || len(decoded) != 20 {
+			return "", false
+		}
+		return hex.EncodeToString(decoded), true
 	}
-	return false
+	return "", false
 }
 
 func isHex(r rune) bool {
