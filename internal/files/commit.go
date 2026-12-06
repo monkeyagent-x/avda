@@ -602,28 +602,18 @@ func commitWithProgress(ctx context.Context, cfg Config, req Request, p Plan, ta
 			// before publication; all generated artifacts are prepared first.
 			continue
 		}
-		var in *os.File
-		var before fs.FileInfo
-		var reader io.Reader
-		if entry.Kind == "generated_nfo" {
-			reader = strings.NewReader(string(nfo))
-		} else {
-			in, e = openBeneath(src, entry.Source, false)
-			if e != nil {
-				return zero, e
-			}
-			before, e = in.Stat()
-			if e != nil || !before.Mode().IsRegular() || fingerprint(before) != entry.Fingerprint {
-				in.Close()
-				return zero, ErrStalePlan
-			}
-			reader = in
+		in, e := openBeneath(src, entry.Source, false)
+		if e != nil {
+			return zero, e
+		}
+		before, e := in.Stat()
+		if e != nil || !before.Mode().IsRegular() || fingerprint(before) != entry.Fingerprint {
+			in.Close()
+			return zero, ErrStalePlan
 		}
 		outfd, err := unix.Openat(int(stage.Fd()), name, unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
 		if err != nil {
-			if in != nil {
-				in.Close()
-			}
+			in.Close()
 			return zero, err
 		}
 		out := os.NewFile(uintptr(outfd), name)
@@ -631,14 +621,13 @@ func commitWithProgress(ctx context.Context, cfg Config, req Request, p Plan, ta
 		if progress != nil {
 			if err = progress(Progress{Phase: "prepare", CurrentFile: name, BytesDone: bytesDone, BytesTotal: totalBytes}); err != nil {
 				out.Close()
-				if in != nil {
-					in.Close()
-				}
+				in.Close()
 				return zero, err
 			}
 		}
 		pw := &copyProgressWriter{ctx: ctx, progress: progress, file: name, doneBefore: bytesDone, total: totalBytes, lastReport: time.Now()}
-		n, err := io.Copy(io.MultiWriter(out, h, pw), &contextReader{ctx, reader})
+		copyBuf := make([]byte, 1<<20)
+		n, err := io.CopyBuffer(io.MultiWriter(out, h, pw), &contextReader{ctx, in}, copyBuf)
 		if err == nil {
 			err = owned(out, cfg, fm)
 		}
@@ -713,18 +702,27 @@ func commitWithProgress(ctx context.Context, cfg Config, req Request, p Plan, ta
 			r.Warnings = append(r.Warnings, imageWarning(image.role, "target_conflict"))
 			continue
 		}
-		if existing, statErr := os.Lstat(filepath.Join(dstPath, p.TargetDirectory, name)); statErr == nil {
-			if !existing.Mode().IsRegular() || existing.Mode()&os.ModeSymlink != 0 {
+		if existingDir, dirErr := openBeneath(dst, p.TargetDirectory, true); dirErr == nil {
+			var st unix.Stat_t
+			statErr := unix.Fstatat(int(existingDir.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW)
+			existingDir.Close()
+			if statErr == nil {
+				if st.Mode&unix.S_IFMT != unix.S_IFREG {
+					r.Images = append(r.Images, ImageResult{Role: image.role, Status: "failed", Reason: "target_conflict"})
+					r.Warnings = append(r.Warnings, imageWarning(image.role, "target_conflict"))
+					continue
+				}
+				if req.ConflictPolicy != "overwrite" {
+					r.Images = append(r.Images, ImageResult{Role: image.role, Status: "skipped", Reason: "target_exists"})
+					r.Warnings = append(r.Warnings, imageWarning(image.role, "target_exists_skipped"))
+					continue
+				}
+			} else if !errors.Is(statErr, unix.ENOENT) {
 				r.Images = append(r.Images, ImageResult{Role: image.role, Status: "failed", Reason: "target_conflict"})
 				r.Warnings = append(r.Warnings, imageWarning(image.role, "target_conflict"))
 				continue
 			}
-			if req.ConflictPolicy != "overwrite" {
-				r.Images = append(r.Images, ImageResult{Role: image.role, Status: "skipped", Reason: "target_exists"})
-				r.Warnings = append(r.Warnings, imageWarning(image.role, "target_exists_skipped"))
-				continue
-			}
-		} else if !os.IsNotExist(statErr) {
+		} else if !errors.Is(dirErr, fs.ErrNotExist) {
 			r.Images = append(r.Images, ImageResult{Role: image.role, Status: "failed", Reason: "target_conflict"})
 			r.Warnings = append(r.Warnings, imageWarning(image.role, "target_conflict"))
 			continue

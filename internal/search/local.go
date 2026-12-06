@@ -10,11 +10,16 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"avda/internal/files"
 )
 
-const localSearchEntryLimit = 50000
+const (
+	localSearchEntryLimit = 50000
+	localIndexTTL         = 5 * time.Second
+)
 
 var localVideoExtensions = map[string]struct{}{
 	".avi": {}, ".flv": {}, ".iso": {}, ".m2ts": {}, ".m4v": {},
@@ -28,8 +33,26 @@ type localSearchRoot struct {
 	key   string
 }
 
+type indexedLocalEntry struct {
+	item        Item
+	searchText  string
+	lowerTitle  string
+	lowerRel    string
+	nfoRoot     string
+	nfoRelative string
+}
+
+type localIndexSnapshot struct {
+	entries       []indexedLocalEntry
+	walkableRoots int
+	rootMtimes    []int64
+	builtAt       time.Time
+}
+
 type localAdapter struct {
 	roots []localSearchRoot
+	mu    sync.RWMutex
+	cache *localIndexSnapshot
 }
 
 // NewLocalAdapter searches only administrator-configured roots. Returned
@@ -76,26 +99,45 @@ func NewLocalAdapterWithRootKeys(configuredRoots, labels, rootKeys []string) Ada
 	return adapter
 }
 
-func (a *localAdapter) Search(ctx context.Context, query string, limit int) ([]Item, error) {
-	if a == nil || len(a.roots) == 0 {
-		return nil, ErrNotConfigured
+func (a *localAdapter) rootMtimes() []int64 {
+	mtimes := make([]int64, len(a.roots))
+	for i, root := range a.roots {
+		if info, err := os.Stat(root.path); err == nil {
+			mtimes[i] = info.ModTime().UnixNano()
+		}
 	}
-	query = strings.TrimSpace(query)
-	if query == "" {
-		return []Item{}, nil
+	return mtimes
+}
+
+func sameInt64Slice(a, b []int64) bool {
+	if len(a) != len(b) {
+		return false
 	}
-	if limit < 1 || limit > ResultLimit {
-		limit = ResultLimit
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
 	}
-	if ctx == nil {
-		ctx = context.Background()
+	return true
+}
+
+func (a *localAdapter) snapshot(ctx context.Context) (*localIndexSnapshot, error) {
+	now := time.Now()
+	a.mu.RLock()
+	cached := a.cache
+	a.mu.RUnlock()
+	if cached != nil && now.Sub(cached.builtAt) < localIndexTTL {
+		if sameInt64Slice(cached.rootMtimes, a.rootMtimes()) {
+			return cached, nil
+		}
 	}
-	needle := strings.ToLower(query)
-	candidates := make([]localCandidate, 0, limit*2)
+
+	entries := make([]indexedLocalEntry, 0, 256)
 	seen := make(map[string]struct{})
 	visited := 0
 	walkableRoots := 0
-	for _, root := range a.roots {
+	mtimes := make([]int64, len(a.roots))
+	for idx, root := range a.roots {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -107,7 +149,9 @@ func (a *localAdapter) Search(ctx context.Context, query string, limit int) ([]I
 		if err != nil || !info.IsDir() {
 			continue
 		}
+		mtimes[idx] = info.ModTime().UnixNano()
 		resolved = filepath.Clean(resolved)
+		cleanRootLabel := cleanDisplayText(root.label)
 		walkErr := filepath.WalkDir(resolved, func(current string, entry fs.DirEntry, walkErr error) error {
 			if walkErr != nil {
 				if current == resolved {
@@ -128,7 +172,8 @@ func (a *localAdapter) Search(ctx context.Context, query string, limit int) ([]I
 			if !entry.Type().IsRegular() {
 				return nil
 			}
-			if _, supported := localVideoExtensions[strings.ToLower(filepath.Ext(entry.Name()))]; !supported {
+			ext := filepath.Ext(entry.Name())
+			if _, supported := localVideoExtensions[strings.ToLower(ext)]; !supported {
 				return nil
 			}
 			relative, err := filepath.Rel(resolved, current)
@@ -139,29 +184,30 @@ func (a *localAdapter) Search(ctx context.Context, query string, limit int) ([]I
 			if _, duplicate := seen[canonical]; duplicate {
 				return nil
 			}
-			searchText := strings.ToLower(filepath.ToSlash(relative))
-			if !strings.Contains(searchText, needle) {
-				return nil
-			}
 			seen[canonical] = struct{}{}
 			base := filepath.Base(current)
-			title := cleanDisplayText(strings.TrimSuffix(base, filepath.Ext(base)))
-			score := 2
-			if strings.EqualFold(title, query) {
-				score = 0
-			} else if strings.Contains(strings.ToLower(title), needle) {
-				score = 1
-			}
+			title := cleanDisplayText(strings.TrimSuffix(base, ext))
 			digest := sha256.Sum256([]byte(canonical))
 			relativePath := filepath.ToSlash(relative)
-			candidate := localCandidate{
-				item:  Item{ID: "local-" + hex.EncodeToString(digest[:12]), Title: title, Kind: "本地视频", Summary: cleanDisplayText(relativePath), RootLabel: cleanDisplayText(root.label), RootKey: root.key, SourcePath: cleanDisplayText(relativePath)},
-				score: score, path: strings.ToLower(relative),
+			cleanRel := cleanDisplayText(relativePath)
+			indexed := indexedLocalEntry{
+				item: Item{
+					ID:         "local-" + hex.EncodeToString(digest[:12]),
+					Title:      title,
+					Kind:       "本地视频",
+					Summary:    cleanRel,
+					RootLabel:  cleanRootLabel,
+					RootKey:    root.key,
+					SourcePath: cleanRel,
+				},
+				searchText: strings.ToLower(relativePath),
+				lowerTitle: strings.ToLower(title),
+				lowerRel:   strings.ToLower(relative),
 			}
-			if strings.EqualFold(filepath.Ext(base), ".strm") {
-				candidate.nfoRoot, candidate.nfoRelative = resolved, relative
+			if strings.EqualFold(ext, ".strm") {
+				indexed.nfoRoot, indexed.nfoRelative = resolved, relative
 			}
-			candidates = append(candidates, candidate)
+			entries = append(entries, indexed)
 			return nil
 		})
 		if walkErr == nil || errors.Is(walkErr, errLocalSearchLimit) {
@@ -174,8 +220,59 @@ func (a *localAdapter) Search(ctx context.Context, query string, limit int) ([]I
 			break
 		}
 	}
-	if walkableRoots == 0 {
+	snap := &localIndexSnapshot{
+		entries:       entries,
+		walkableRoots: walkableRoots,
+		rootMtimes:    mtimes,
+		builtAt:       time.Now(),
+	}
+	a.mu.Lock()
+	a.cache = snap
+	a.mu.Unlock()
+	return snap, nil
+}
+
+func (a *localAdapter) Search(ctx context.Context, query string, limit int) ([]Item, error) {
+	if a == nil || len(a.roots) == 0 {
+		return nil, ErrNotConfigured
+	}
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return []Item{}, nil
+	}
+	if limit < 1 || limit > ResultLimit {
+		limit = ResultLimit
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	snap, err := a.snapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if snap.walkableRoots == 0 {
 		return nil, &AdapterError{Status: "unavailable", Message: "本地搜索根目录不可用，请检查服务器配置和权限"}
+	}
+	needle := strings.ToLower(query)
+	candidates := make([]localCandidate, 0, min(limit*2, len(snap.entries)))
+	for i := range snap.entries {
+		entry := &snap.entries[i]
+		if !strings.Contains(entry.searchText, needle) {
+			continue
+		}
+		score := 2
+		if entry.lowerTitle == needle {
+			score = 0
+		} else if strings.Contains(entry.lowerTitle, needle) {
+			score = 1
+		}
+		candidates = append(candidates, localCandidate{
+			item:        entry.item,
+			score:       score,
+			path:        entry.lowerRel,
+			nfoRoot:     entry.nfoRoot,
+			nfoRelative: entry.nfoRelative,
+		})
 	}
 	sort.Slice(candidates, func(i, j int) bool {
 		if candidates[i].score != candidates[j].score {

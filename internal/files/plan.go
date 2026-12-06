@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"avda/internal/domain"
 	"avda/internal/metadata"
@@ -781,19 +782,27 @@ func noSymlinks(root, relative string) error {
 }
 func component(s string) string {
 	s = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || strings.ContainsRune(`/\\:*?"<>|`, r) {
+		if r == utf8.RuneError || unicode.IsControl(r) || strings.ContainsRune(`/\\:*?"<>|`, r) {
 			return '_'
 		}
 		return r
 	}, s)
-	s = strings.ReplaceAll(s, "..", "_")
+	for strings.Contains(s, "..") {
+		s = strings.ReplaceAll(s, "..", "_")
+	}
 	s = strings.Trim(s, " .")
+	// Enforce both rune limit (80) and POSIX NAME_MAX byte budget (<=240 bytes)
+	// before final trimming so truncation never leaves a trailing dot or space.
+	runes := []rune(s)
+	if len(runes) > 80 {
+		runes = runes[:80]
+	}
+	for len(runes) > 0 && len(string(runes)) > 240 {
+		runes = runes[:len(runes)-1]
+	}
+	s = strings.Trim(string(runes), " .")
 	if s == "" || s == "." || s == ".." {
 		return "_未知"
-	}
-	r := []rune(s)
-	if len(r) > 80 {
-		s = string(r[:80])
 	}
 	return s
 }
