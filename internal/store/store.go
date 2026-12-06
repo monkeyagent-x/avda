@@ -62,7 +62,17 @@ func Open(path string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	s := &Store{db: db, path: path, lock: lock}
-	for _, q := range []string{"PRAGMA journal_mode=WAL", "PRAGMA foreign_keys=ON", "PRAGMA synchronous=NORMAL", "PRAGMA cache_size=-16000", "PRAGMA temp_store=MEMORY", "PRAGMA busy_timeout=5000", schema} {
+	startupSQL := []string{
+		"PRAGMA journal_mode=WAL",
+		"PRAGMA foreign_keys=ON",
+		"PRAGMA synchronous=NORMAL",
+		"PRAGMA cache_size=-16000",
+		"PRAGMA temp_store=MEMORY",
+		"PRAGMA busy_timeout=5000",
+		schema,
+		"DROP TABLE IF EXISTS work_context_operations",
+	}
+	for _, q := range startupSQL {
 		if _, err = db.Exec(q); err != nil {
 			s.Close()
 			return nil, err
@@ -72,122 +82,58 @@ func Open(path string) (*Store, error) {
 		s.Close()
 		return nil, err
 	}
-	if _, err = db.Exec("DROP TABLE IF EXISTS work_context_operations"); err != nil {
-		s.Close()
-		return nil, err
+	columnMigrations := []struct{ table, name, def string }{
+		{"release_items", "actors_json", "TEXT NOT NULL DEFAULT '[]'"},
+		{"release_items", "gallery_json", "TEXT NOT NULL DEFAULT '[]'"},
+		{"release_items", "gallery_checked_at", "TEXT NOT NULL DEFAULT ''"},
+		{"release_items", "media_links_json", "TEXT NOT NULL DEFAULT '[]'"},
+		{"release_items", "media_checked_at", "TEXT NOT NULL DEFAULT ''"},
+		{"operations", "progress_json", "TEXT NOT NULL DEFAULT ''"},
+		{"operations", "work_context_id", "TEXT REFERENCES work_contexts(id) ON DELETE SET NULL"},
+		{"operations", "workflow_candidate_id", "TEXT NOT NULL DEFAULT ''"},
+		{"operations", "inbox_closed_at", "TEXT NOT NULL DEFAULT ''"},
+		{"workflow_runs", "source", "TEXT NOT NULL DEFAULT ''"},
+		{"workflow_runs", "directory_config_json", "TEXT NOT NULL DEFAULT ''"},
+		{"workflow_runs", "progress_message", "TEXT NOT NULL DEFAULT ''"},
+		{"workflow_runs", "next_check_at", "TEXT NOT NULL DEFAULT ''"},
+		{"workflow_aria2_events", "source_root_id", "TEXT NOT NULL DEFAULT ''"},
+		{"workflow_aria2_events", "source_path", "TEXT NOT NULL DEFAULT ''"},
+		{"workflow_candidates", "source_root_id", "TEXT NOT NULL DEFAULT ''"},
+		{"workflow_candidates", "release_item_id", "TEXT NOT NULL DEFAULT ''"},
+		{"workflow_candidates", "release_item_title", "TEXT NOT NULL DEFAULT ''"},
+		{"workflow_candidates", "overrides_json", "TEXT NOT NULL DEFAULT '{}'"},
+		{"workflow_candidates", "retry_count", "INTEGER NOT NULL DEFAULT 0"},
+		{"workflow_candidates", "step_attempts_json", "TEXT NOT NULL DEFAULT '{}'"},
+		{"workflow_candidates", "review_accepted_step", "TEXT NOT NULL DEFAULT ''"},
+		{"release_subscriptions", "workflow_id", "TEXT NOT NULL DEFAULT ''"},
+		{"release_subscriptions", "external_provider", "TEXT NOT NULL DEFAULT ''"},
+		{"release_subscriptions", "external_type", "TEXT NOT NULL DEFAULT ''"},
+		{"release_subscriptions", "external_id", "TEXT NOT NULL DEFAULT ''"},
 	}
-	if err = ensureColumn(db, "release_items", "actors_json", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
-		s.Close()
-		return nil, err
-	}
-	for _, column := range []struct{ name, definition string }{
-		{"gallery_json", "TEXT NOT NULL DEFAULT '[]'"},
-		{"gallery_checked_at", "TEXT NOT NULL DEFAULT ''"},
-		{"media_links_json", "TEXT NOT NULL DEFAULT '[]'"},
-		{"media_checked_at", "TEXT NOT NULL DEFAULT ''"},
-	} {
-		if err = ensureColumn(db, "release_items", column.name, column.definition); err != nil {
+	for _, col := range columnMigrations {
+		if err = ensureColumn(db, col.table, col.name, col.def); err != nil {
 			s.Close()
 			return nil, err
 		}
 	}
-	if err = ensureColumn(db, "operations", "progress_json", "TEXT NOT NULL DEFAULT ''"); err != nil {
-		s.Close()
-		return nil, err
-	}
-	for _, column := range []struct{ name, definition string }{
-		{"work_context_id", "TEXT REFERENCES work_contexts(id) ON DELETE SET NULL"},
-		{"workflow_candidate_id", "TEXT NOT NULL DEFAULT ''"},
-		{"inbox_closed_at", "TEXT NOT NULL DEFAULT ''"},
-	} {
-		if err = ensureColumn(db, "operations", column.name, column.definition); err != nil {
-			s.Close()
-			return nil, err
-		}
-	}
-	if _, err = db.Exec(`CREATE INDEX IF NOT EXISTS operations_workflow_candidate ON operations(workflow_candidate_id,status,updated_at DESC)`); err != nil {
-		s.Close()
-		return nil, err
-	}
-	if _, err = db.Exec(`CREATE INDEX IF NOT EXISTS operations_work_context ON operations(work_context_id,updated_at DESC)`); err != nil {
-		s.Close()
-		return nil, err
-	}
-	for _, trigger := range []string{
+	postMigrationDDL := []string{
+		`CREATE INDEX IF NOT EXISTS operations_workflow_candidate ON operations(workflow_candidate_id,status,updated_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS operations_work_context ON operations(work_context_id,updated_at DESC)`,
 		`CREATE TRIGGER IF NOT EXISTS operations_owner_insert BEFORE INSERT ON operations
 			WHEN NEW.work_context_id IS NOT NULL AND NEW.workflow_candidate_id!=''
 			BEGIN SELECT RAISE(ABORT,'operation has multiple owners'); END`,
 		`CREATE TRIGGER IF NOT EXISTS operations_owner_update BEFORE UPDATE OF work_context_id,workflow_candidate_id ON operations
 			WHEN NEW.work_context_id IS NOT NULL AND NEW.workflow_candidate_id!=''
 			BEGIN SELECT RAISE(ABORT,'operation has multiple owners'); END`,
-	} {
-		if _, err = db.Exec(trigger); err != nil {
+		`CREATE INDEX IF NOT EXISTS release_subscriptions_workflow ON release_subscriptions(workflow_id,enabled)`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS release_subscriptions_external_identity ON release_subscriptions(external_provider,external_type,external_id) WHERE external_id!=''`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS workflow_candidates_release_item ON workflow_candidates(workflow_id,release_item_id) WHERE release_item_id!=''`,
+	}
+	for _, ddl := range postMigrationDDL {
+		if _, err = db.Exec(ddl); err != nil {
 			s.Close()
 			return nil, err
 		}
-	}
-	if err = ensureColumn(db, "workflow_runs", "source", "TEXT NOT NULL DEFAULT ''"); err != nil {
-		s.Close()
-		return nil, err
-	}
-	for _, column := range []struct{ name, definition string }{
-		{"directory_config_json", "TEXT NOT NULL DEFAULT ''"},
-		{"progress_message", "TEXT NOT NULL DEFAULT ''"},
-		{"next_check_at", "TEXT NOT NULL DEFAULT ''"},
-	} {
-		if err = ensureColumn(db, "workflow_runs", column.name, column.definition); err != nil {
-			s.Close()
-			return nil, err
-		}
-	}
-	for _, column := range []struct{ name, definition string }{
-		{"source_root_id", "TEXT NOT NULL DEFAULT ''"},
-		{"source_path", "TEXT NOT NULL DEFAULT ''"},
-	} {
-		if err = ensureColumn(db, "workflow_aria2_events", column.name, column.definition); err != nil {
-			s.Close()
-			return nil, err
-		}
-	}
-	for _, column := range []struct{ name, definition string }{
-		{"source_root_id", "TEXT NOT NULL DEFAULT ''"},
-		{"release_item_id", "TEXT NOT NULL DEFAULT ''"},
-		{"release_item_title", "TEXT NOT NULL DEFAULT ''"},
-		{"overrides_json", "TEXT NOT NULL DEFAULT '{}'"},
-		{"retry_count", "INTEGER NOT NULL DEFAULT 0"},
-		{"step_attempts_json", "TEXT NOT NULL DEFAULT '{}'"},
-		{"review_accepted_step", "TEXT NOT NULL DEFAULT ''"},
-	} {
-		if err = ensureColumn(db, "workflow_candidates", column.name, column.definition); err != nil {
-			s.Close()
-			return nil, err
-		}
-	}
-	if err = ensureColumn(db, "release_subscriptions", "workflow_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
-		s.Close()
-		return nil, err
-	}
-	for _, column := range []struct{ name, definition string }{
-		{"external_provider", "TEXT NOT NULL DEFAULT ''"},
-		{"external_type", "TEXT NOT NULL DEFAULT ''"},
-		{"external_id", "TEXT NOT NULL DEFAULT ''"},
-	} {
-		if err = ensureColumn(db, "release_subscriptions", column.name, column.definition); err != nil {
-			s.Close()
-			return nil, err
-		}
-	}
-	if _, err = db.Exec("CREATE INDEX IF NOT EXISTS release_subscriptions_workflow ON release_subscriptions(workflow_id,enabled)"); err != nil {
-		s.Close()
-		return nil, err
-	}
-	if _, err = db.Exec("CREATE UNIQUE INDEX IF NOT EXISTS release_subscriptions_external_identity ON release_subscriptions(external_provider,external_type,external_id) WHERE external_id!=''"); err != nil {
-		s.Close()
-		return nil, err
-	}
-	if _, err = db.Exec("CREATE UNIQUE INDEX IF NOT EXISTS workflow_candidates_release_item ON workflow_candidates(workflow_id,release_item_id) WHERE release_item_id!=''"); err != nil {
-		s.Close()
-		return nil, err
 	}
 	// Work interrupted during shutdown is retained for explicit review. Reads
 	// and writes from different operation types may have different retry rules.
@@ -249,6 +195,18 @@ func dropLegacyTaskTables(db *sql.DB) error {
 		}
 	}
 	return nil
+}
+
+func (s *Store) withTx(fn func(*sql.Tx) error) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) Close() error {

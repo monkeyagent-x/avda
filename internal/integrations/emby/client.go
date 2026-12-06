@@ -2,64 +2,31 @@
 package emby
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/url"
-	"regexp"
+	"path"
+	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"avda/internal/integrations/mediaserver"
 )
 
-const (
-	defaultTimeout          = 10 * time.Second
-	defaultMaxResponseBytes = 2 << 20
-	maxResponseBytes        = 8 << 20
-	embyPrefix              = "/emby"
-)
+const maxLibraries = 1000
 
 var (
 	ErrInvalidConfiguration = errors.New("invalid Emby configuration")
 	ErrInvalidPath          = errors.New("invalid Emby media path")
 	ErrInvalidChangeType    = errors.New("invalid Emby media update type")
-
-	safeID = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
+	ErrPathOutsideLibrary   = errors.New("Emby media path is outside its libraries")
 )
 
-type Config struct {
-	URL              string
-	APIKey           string
-	UserID           string
-	Client           *http.Client
-	Timeout          time.Duration
-	MaxResponseBytes int64
-}
+type Config = mediaserver.MediaBrowserConfig
 
 type Client struct {
-	baseURL          *url.URL
-	apiKey           string
-	userID           string
-	httpClient       *http.Client
-	timeout          time.Duration
-	maxResponseBytes int64
-	connection       atomic.Pointer[serverConnection]
-}
-
-type serverConnection struct {
-	prefix string
-	id     string
-}
-
-type systemInfo struct {
-	ID         string `json:"Id"`
-	ServerName string `json:"ServerName"`
-	Version    string `json:"Version"`
+	*mediaserver.MediaBrowserClient
 }
 
 var (
@@ -69,241 +36,143 @@ var (
 
 // New permits missing settings so AVDA can report a disconnected provider.
 func New(config Config) (*Client, error) {
-	config.URL = strings.TrimSpace(config.URL)
-	config.APIKey = strings.TrimSpace(config.APIKey)
-	config.UserID = strings.TrimSpace(config.UserID)
-	if hasControl(config.APIKey) || strings.ContainsAny(config.APIKey, `"\`) ||
-		(config.UserID != "" && !safeID.MatchString(config.UserID)) {
-		return nil, ErrInvalidConfiguration
+	base, err := mediaserver.NewMediaBrowserClient(config, mediaserver.MediaBrowserDialect{
+		AllowEmbyPrefix:      true,
+		SendEmbyTokenHeader:  true,
+		UserScopedLatest:     true,
+		DirectPathFilter:     true,
+		StrictUserID:         true,
+		ErrNotConfigured:     mediaserver.ErrNotConfigured,
+		ErrInvalidConfig:     ErrInvalidConfiguration,
+		ErrInvalidPath:       ErrInvalidPath,
+		ErrInvalidChangeType: ErrInvalidChangeType,
+		WebItemURL: func(u url.URL, id, serverID string) string {
+			u.Path += "/web/index.html"
+			return u.String() + "#!/item?id=" + url.QueryEscape(id) + "&serverId=" + url.QueryEscape(serverID)
+		},
+	})
+	if err != nil {
+		return nil, err
 	}
-
-	var base *url.URL
-	if config.URL != "" {
-		var err error
-		base, err = url.Parse(config.URL)
-		if err != nil || base.Hostname() == "" || (base.Scheme != "http" && base.Scheme != "https") ||
-			base.User != nil || base.ForceQuery || base.RawQuery != "" || base.Fragment != "" {
-			return nil, ErrInvalidConfiguration
-		}
-		base.Path = strings.TrimRight(base.Path, "/")
-		base.RawPath = ""
-	}
-
-	client := http.Client{}
-	if config.Client != nil {
-		client = *config.Client
-	}
-	client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
-	if config.Timeout <= 0 {
-		config.Timeout = defaultTimeout
-	}
-	if config.MaxResponseBytes <= 0 {
-		config.MaxResponseBytes = defaultMaxResponseBytes
-	}
-	return &Client{
-		baseURL:          base,
-		apiKey:           config.APIKey,
-		userID:           config.UserID,
-		httpClient:       &client,
-		timeout:          config.Timeout,
-		maxResponseBytes: min(config.MaxResponseBytes, maxResponseBytes),
-	}, nil
+	return &Client{MediaBrowserClient: base}, nil
 }
 
 func (c *Client) Configured() bool {
-	return c != nil && c.baseURL != nil && c.apiKey != ""
+	return c != nil && c.MediaBrowserClient.Configured()
 }
 
 func (c *Client) ConfigStatus() string {
-	switch {
-	case !c.Configured():
+	if c == nil {
 		return "not_configured"
-	case c.userID == "":
-		return "user_id_missing"
-	default:
-		return "configured"
 	}
+	return c.MediaBrowserClient.ConfigStatus()
 }
 
-func (c *Client) Health(ctx context.Context) (mediaserver.Health, error) {
-	if !c.Configured() {
-		return mediaserver.Health{Status: "not_configured"}, nil
-	}
-	info, err := c.readSystemInfo(ctx, "/System/Info")
-	if err != nil {
-		return mediaserver.Health{}, err
-	}
-	status := "connected"
-	if c.userID == "" {
-		status = "user_id_missing"
-	}
-	return mediaserver.Health{Status: status, Connected: true, ServerName: info.ServerName, Version: info.Version}, nil
+// VirtualFolder identifies a library and its media server filesystem roots.
+type VirtualFolder struct {
+	LibraryID string
+	Locations []string
 }
 
-// WebItemURL opens the Emby web app using only the item and server identifiers.
-func (c *Client) WebItemURL(ctx context.Context, id string) (string, error) {
+type remoteVirtualFolder struct {
+	ID        string `json:"Id"`
+	ItemID    string `json:"ItemId"`
+	LibraryID string `json:"LibraryId"`
+	Locations []string
+}
+
+// VirtualFolders queries the configured Emby library roots for refresh routing.
+func (c *Client) VirtualFolders(ctx context.Context) ([]VirtualFolder, error) {
 	if !c.Configured() {
-		return "", mediaserver.ErrNotConfigured
+		return nil, mediaserver.ErrNotConfigured
 	}
-	if !safeID.MatchString(id) {
-		return "", invalidResponse()
-	}
-	connection := c.connection.Load()
-	if connection == nil {
-		if _, err := c.readSystemInfo(ctx, "/System/Info/Public"); err != nil {
-			return "", err
+	var folders []remoteVirtualFolder
+	err := c.JSONRequest(ctx, http.MethodGet, "/Library/VirtualFolders", nil, nil, &folders)
+	if mediaserver.MissingRoute(err) {
+		var result struct {
+			Items            []remoteVirtualFolder
+			TotalRecordCount *int
 		}
-		connection = c.connection.Load()
+		err = c.JSONRequest(ctx, http.MethodGet, "/Library/VirtualFolders/Query", url.Values{"Limit": {strconv.Itoa(maxLibraries)}}, nil, &result)
+		if err == nil && result.TotalRecordCount != nil && *result.TotalRecordCount != len(result.Items) {
+			return nil, &mediaserver.Error{Kind: mediaserver.ErrorInvalidResponse}
+		}
+		folders = result.Items
 	}
-	base := *c.baseURL
-	base.Path += "/web/index.html"
-	return base.String() + "#!/item?id=" + url.QueryEscape(id) + "&serverId=" + url.QueryEscape(connection.id), nil
+	if err != nil {
+		return nil, err
+	}
+	if folders == nil || len(folders) > maxLibraries {
+		return nil, &mediaserver.Error{Kind: mediaserver.ErrorInvalidResponse}
+	}
+	result := make([]VirtualFolder, 0, len(folders))
+	for _, folder := range folders {
+		id := folder.ItemID
+		if id == "" {
+			id = folder.ID
+		}
+		if id == "" {
+			id = folder.LibraryID
+		}
+		result = append(result, VirtualFolder{LibraryID: id, Locations: folder.Locations})
+	}
+	return result, nil
 }
 
-func (c *Client) readSystemInfo(ctx context.Context, endpoint string) (systemInfo, error) {
-	if connection := c.connection.Load(); connection != nil {
-		return c.systemInfoAt(ctx, connection.prefix, endpoint)
+// RefreshItem queues a recursive refresh of an indexed item or library.
+func (c *Client) RefreshItem(ctx context.Context, id string) error {
+	if !c.Configured() {
+		return mediaserver.ErrNotConfigured
 	}
-	info, err := c.systemInfoAt(ctx, "", endpoint)
-	if err != nil && !strings.HasSuffix(c.baseURL.Path, embyPrefix) &&
-		(missingRoute(err) || mediaserver.IsKind(err, mediaserver.ErrorInvalidResponse)) {
-		return c.systemInfoAt(ctx, embyPrefix, endpoint)
+	if !mediaserver.SafeItemID.MatchString(id) {
+		return &mediaserver.Error{Kind: mediaserver.ErrorInvalidResponse}
 	}
-	return info, err
+	return c.JSONRequest(ctx, http.MethodPost, "/Items/"+id+"/Refresh", url.Values{"Recursive": {"true"}}, nil, nil)
 }
 
-func (c *Client) systemInfoAt(ctx context.Context, prefix, endpoint string) (systemInfo, error) {
-	var info systemInfo
-	if err := c.jsonAt(ctx, http.MethodGet, prefix+endpoint, nil, nil, &info); err != nil {
-		return systemInfo{}, err
+// RefreshPath refreshes the nearest indexed item within the closest library
+// root. A path with no indexed ancestor within that root refreshes the library.
+func (c *Client) RefreshPath(ctx context.Context, mediaPath string) error {
+	if !c.Configured() {
+		return mediaserver.ErrNotConfigured
 	}
-	if !safeID.MatchString(info.ID) {
-		return systemInfo{}, invalidResponse()
-	}
-	c.connection.Store(&serverConnection{prefix: prefix, id: info.ID})
-	return info, nil
-}
-
-// Resolve the API prefix with a read before issuing a mutation. HTTP errors
-// from the mutation itself are returned directly to the caller.
-func (c *Client) apiPrefix(ctx context.Context) (string, error) {
-	if connection := c.connection.Load(); connection != nil {
-		return connection.prefix, nil
-	}
-	if strings.HasSuffix(c.baseURL.Path, embyPrefix) {
-		return "", nil
-	}
-	if _, err := c.readSystemInfo(ctx, "/System/Info/Public"); err != nil {
-		return "", err
-	}
-	return c.connection.Load().prefix, nil
-}
-
-func (c *Client) jsonRequest(ctx context.Context, method, endpoint string, query url.Values, body, destination any) error {
-	prefix, err := c.apiPrefix(ctx)
+	cleanPath, err := mediaserver.CleanMediaPath(mediaPath, ErrInvalidPath)
 	if err != nil {
 		return err
 	}
-	return c.jsonAt(ctx, method, prefix+endpoint, query, body, destination)
-}
-
-func (c *Client) jsonAt(ctx context.Context, method, endpoint string, query url.Values, body, destination any) error {
-	data, err := c.request(ctx, method, endpoint, query, body, "application/json")
-	if err != nil {
-		return err
-	}
-	if destination != nil && json.Unmarshal(data, destination) != nil {
-		return invalidResponse()
-	}
-	return nil
-}
-
-func (c *Client) request(ctx context.Context, method, endpoint string, query url.Values, body any, accept string) ([]byte, error) {
 	if ctx == nil {
-		return nil, &mediaserver.Error{Kind: mediaserver.ErrorRequest}
+		return &mediaserver.Error{Kind: mediaserver.ErrorRequest}
 	}
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	target := *c.baseURL
-	target.Path += endpoint
-	target.RawQuery = query.Encode()
-	var reader io.Reader
-	if body != nil {
-		data, err := json.Marshal(body)
+	folders, err := c.VirtualFolders(ctx)
+	if err != nil {
+		return err
+	}
+	var libraryRoot, libraryID string
+	for _, folder := range folders {
+		for _, location := range folder.Locations {
+			root, err := mediaserver.CleanMediaPath(location, ErrInvalidPath)
+			if err == nil && len(root) > len(libraryRoot) &&
+				(cleanPath == root || strings.HasPrefix(cleanPath, strings.TrimRight(root, "/")+"/")) {
+				libraryRoot, libraryID = root, folder.LibraryID
+			}
+		}
+	}
+	if libraryRoot == "" {
+		return ErrPathOutsideLibrary
+	}
+	if !mediaserver.SafeItemID.MatchString(libraryID) {
+		return &mediaserver.Error{Kind: mediaserver.ErrorInvalidResponse}
+	}
+	for candidate := cleanPath; candidate != libraryRoot; candidate = path.Dir(candidate) {
+		item, err := c.FindByPathInLibrary(ctx, candidate, libraryID)
 		if err != nil {
-			return nil, &mediaserver.Error{Kind: mediaserver.ErrorRequest}
+			return err
 		}
-		reader = bytes.NewReader(data)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, target.String(), reader)
-	if err != nil {
-		return nil, &mediaserver.Error{Kind: mediaserver.ErrorRequest}
-	}
-	req.Header.Set("Accept", accept)
-	req.Header.Set("User-Agent", "AVDA/0.1")
-	req.Header.Set("X-Emby-Token", c.apiKey)
-	req.Header.Set("Authorization", `MediaBrowser Client="AVDA", Device="AVDA server", DeviceId="avda", Version="0.1", Token="`+c.apiKey+`"`)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	response, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, transportError(ctx, err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, statusError(response.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, c.maxResponseBytes+1))
-	if err != nil {
-		return nil, transportError(ctx, err)
-	}
-	if int64(len(data)) > c.maxResponseBytes {
-		return nil, &mediaserver.Error{Kind: mediaserver.ErrorResponseTooLarge}
-	}
-	return data, nil
-}
-
-func transportError(ctx context.Context, err error) error {
-	kind := mediaserver.ErrorUnavailable
-	switch {
-	case errors.Is(ctx.Err(), context.Canceled), errors.Is(err, context.Canceled):
-		kind = mediaserver.ErrorCancelled
-	case errors.Is(ctx.Err(), context.DeadlineExceeded), errors.Is(err, context.DeadlineExceeded):
-		kind = mediaserver.ErrorTimeout
-	}
-	return &mediaserver.Error{Kind: kind}
-}
-
-func statusError(status int) error {
-	kind := mediaserver.ErrorRequest
-	switch {
-	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		kind = mediaserver.ErrorAuthentication
-	case status == http.StatusTooManyRequests:
-		kind = mediaserver.ErrorRateLimited
-	case status >= http.StatusInternalServerError:
-		kind = mediaserver.ErrorUnavailable
-	}
-	return &mediaserver.Error{Kind: kind, StatusCode: status}
-}
-
-func missingRoute(err error) bool {
-	var remote *mediaserver.Error
-	return errors.As(err, &remote) && (remote.StatusCode == http.StatusNotFound || remote.StatusCode == http.StatusMethodNotAllowed)
-}
-
-func invalidResponse() error {
-	return &mediaserver.Error{Kind: mediaserver.ErrorInvalidResponse}
-}
-
-func hasControl(value string) bool {
-	for _, char := range value {
-		if char < 0x20 || char == 0x7f {
-			return true
+		if item != nil {
+			return c.RefreshItem(ctx, item.ID)
 		}
 	}
-	return false
+	return c.RefreshItem(ctx, libraryID)
 }

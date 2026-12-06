@@ -14,6 +14,16 @@ import (
 var ErrOperationConflict = errors.New("operation is not in a retryable state")
 var ErrIdempotencyConflict = errors.New("idempotency key was reused with a different request")
 
+const (
+	operationCandidateSubqueries = `
+		COALESCE((SELECT c.workflow_id FROM workflow_candidates c WHERE c.id=operations.workflow_candidate_id),''),
+		COALESCE((SELECT c.run_id FROM workflow_candidates c WHERE c.id=operations.workflow_candidate_id),''),
+		COALESCE((SELECT c.source_root_id FROM workflow_candidates c WHERE c.id=operations.workflow_candidate_id),''),
+		COALESCE((SELECT c.source_path FROM workflow_candidates c WHERE c.id=operations.workflow_candidate_id),'')`
+	operationSummarySelect = `SELECT id,kind,status,media_key,group_id,retry_of,idempotency_key,error_code,error_message,progress_json,attempts,max_attempts,created_at,updated_at,workflow_candidate_id,COALESCE(work_context_id,''),inbox_closed_at,` + operationCandidateSubqueries + ` FROM operations`
+	operationFullSelect    = `SELECT id,kind,status,media_key,group_id,retry_of,idempotency_key,input_json,result_json,progress_json,error_code,error_message,attempts,max_attempts,created_at,updated_at,workflow_candidate_id,COALESCE(work_context_id,''),inbox_closed_at,` + operationCandidateSubqueries + ` FROM operations`
+)
+
 type NewOperation struct {
 	Kind                string
 	MediaKey            string
@@ -52,113 +62,96 @@ func (s *Store) CreateOperation(in NewOperation) (domain.Operation, error) {
 		return domain.Operation{}, err
 	}
 	now := stamp()
-	tx, err := s.db.Begin()
-	if err != nil {
-		return domain.Operation{}, err
-	}
-	defer tx.Rollback()
-	if in.IdempotencyKey != "" {
-		var existing string
-		var existingKind, existingInput, existingCandidateID, existingWorkContextID string
-		err = tx.QueryRow("SELECT id,kind,input_json,workflow_candidate_id,COALESCE(work_context_id,'') FROM operations WHERE idempotency_key=?", in.IdempotencyKey).Scan(&existing, &existingKind, &existingInput, &existingCandidateID, &existingWorkContextID)
-		if err == nil {
-			_ = tx.Rollback()
-			if existingKind != in.Kind || existingInput != string(in.Input) || existingCandidateID != in.WorkflowCandidateID || existingWorkContextID != in.WorkContextID {
-				return domain.Operation{}, ErrIdempotencyConflict
+	var existingID string
+	err = s.withTx(func(tx *sql.Tx) error {
+		if in.IdempotencyKey != "" {
+			var existingKind, existingInput, existingCandidateID, existingWorkContextID string
+			qErr := tx.QueryRow("SELECT id,kind,input_json,workflow_candidate_id,COALESCE(work_context_id,'') FROM operations WHERE idempotency_key=?", in.IdempotencyKey).Scan(&existingID, &existingKind, &existingInput, &existingCandidateID, &existingWorkContextID)
+			if qErr == nil {
+				if existingKind != in.Kind || existingInput != string(in.Input) || existingCandidateID != in.WorkflowCandidateID || existingWorkContextID != in.WorkContextID {
+					return ErrIdempotencyConflict
+				}
+				return nil
 			}
-			return s.GetOperation(existing)
+			if !errors.Is(qErr, sql.ErrNoRows) {
+				return qErr
+			}
 		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			return domain.Operation{}, err
+		if in.WorkflowCandidateID != "" {
+			var candidateStatus, runStatus string
+			if qErr := tx.QueryRow(`SELECT c.status,r.status FROM workflow_candidates c
+				JOIN workflow_runs r ON r.id=c.run_id WHERE c.id=?`, in.WorkflowCandidateID).Scan(&candidateStatus, &runStatus); qErr != nil {
+				return qErr
+			}
+			if (candidateStatus != "discovered" && candidateStatus != "pending" && candidateStatus != "running") ||
+				(runStatus != "pending" && runStatus != "running") {
+				return ErrOperationConflict
+			}
 		}
-	}
-	if in.WorkflowCandidateID != "" {
-		var candidateStatus, runStatus string
-		err = tx.QueryRow(`SELECT c.status,r.status FROM workflow_candidates c
-			JOIN workflow_runs r ON r.id=c.run_id WHERE c.id=?`, in.WorkflowCandidateID).Scan(&candidateStatus, &runStatus)
-		if err != nil {
-			return domain.Operation{}, err
+		if in.WorkContextID != "" {
+			var exists int
+			if qErr := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM work_contexts WHERE id=?)`, in.WorkContextID).Scan(&exists); qErr != nil {
+				return qErr
+			}
+			if exists != 1 {
+				return sql.ErrNoRows
+			}
 		}
-		if (candidateStatus != "discovered" && candidateStatus != "pending" && candidateStatus != "running") ||
-			(runStatus != "pending" && runStatus != "running") {
-			return domain.Operation{}, ErrOperationConflict
+		if _, qErr := tx.Exec(`INSERT INTO operations(id,kind,status,media_key,work_context_id,workflow_candidate_id,group_id,retry_of,idempotency_key,input_json,max_attempts,created_at,updated_at)
+			VALUES(?,?,'pending',?,NULLIF(?,''),?,?,?,?,?,?,?,?)`, id, in.Kind, in.MediaKey, in.WorkContextID, in.WorkflowCandidateID, in.GroupID, in.RetryOf, in.IdempotencyKey, string(in.Input), in.MaxAttempts, now, now); qErr != nil {
+			return qErr
 		}
-	}
-	if in.WorkContextID != "" {
-		var exists int
-		if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM work_contexts WHERE id=?)`, in.WorkContextID).Scan(&exists); err != nil {
-			return domain.Operation{}, err
-		}
-		if exists != 1 {
-			return domain.Operation{}, sql.ErrNoRows
-		}
-	}
-	_, err = tx.Exec(`INSERT INTO operations(id,kind,status,media_key,work_context_id,workflow_candidate_id,group_id,retry_of,idempotency_key,input_json,max_attempts,created_at,updated_at)
-		VALUES(?,?,'pending',?,NULLIF(?,''),?,?,?,?,?,?,?,?)`, id, in.Kind, in.MediaKey, in.WorkContextID, in.WorkflowCandidateID, in.GroupID, in.RetryOf, in.IdempotencyKey, string(in.Input), in.MaxAttempts, now, now)
+		_, qErr := tx.Exec("INSERT INTO operation_events(operation_id,type,message,created_at) VALUES(?,'created','操作已保存',?)", id, now)
+		return qErr
+	})
 	if err != nil {
 		return domain.Operation{}, err
 	}
-	if _, err = tx.Exec("INSERT INTO operation_events(operation_id,type,message,created_at) VALUES(?,'created','操作已保存',?)", id, now); err != nil {
-		return domain.Operation{}, err
-	}
-	if err = tx.Commit(); err != nil {
-		return domain.Operation{}, err
+	if existingID != "" {
+		return s.GetOperation(existingID)
 	}
 	return s.GetOperation(id)
 }
 
 func (s *Store) StartOperation(id string) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
 	now := stamp()
-	result, err := tx.Exec("UPDATE operations SET status='running',attempts=attempts+1,updated_at=? WHERE id=? AND status='pending'", now, id)
-	if err != nil {
+	return s.withTx(func(tx *sql.Tx) error {
+		result, err := tx.Exec("UPDATE operations SET status='running',attempts=attempts+1,updated_at=? WHERE id=? AND status='pending'", now, id)
+		if err != nil {
+			return err
+		}
+		if changed, err := result.RowsAffected(); err != nil {
+			return err
+		} else if changed != 1 {
+			return ErrOperationConflict
+		}
+		_, err = tx.Exec("INSERT INTO operation_events(operation_id,type,message,created_at) VALUES(?,'started','操作开始执行',?)", id, now)
 		return err
-	}
-	changed, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if changed != 1 {
-		return ErrOperationConflict
-	}
-	if _, err = tx.Exec("INSERT INTO operation_events(operation_id,type,message,created_at) VALUES(?,'started','操作开始执行',?)", id, now); err != nil {
-		return err
-	}
-	return tx.Commit()
+	})
 }
 
 func (s *Store) CancelOperation(id string) (domain.Operation, error) {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return domain.Operation{}, err
-	}
-	defer tx.Rollback()
 	now := stamp()
-	updated, err := tx.Exec(`UPDATE operations SET status='cancelled',error_code='cancelled',error_message='用户已中止此操作',updated_at=? WHERE id=? AND status IN ('pending','running')`, now, id)
-	if err != nil {
-		return domain.Operation{}, err
-	}
-	changed, err := updated.RowsAffected()
-	if err != nil {
-		return domain.Operation{}, err
-	}
-	if changed != 1 {
-		var exists int
-		if err = tx.QueryRow("SELECT 1 FROM operations WHERE id=?", id).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
-			return domain.Operation{}, sql.ErrNoRows
-		} else if err != nil {
-			return domain.Operation{}, err
+	err := s.withTx(func(tx *sql.Tx) error {
+		updated, err := tx.Exec(`UPDATE operations SET status='cancelled',error_code='cancelled',error_message='用户已中止此操作',updated_at=? WHERE id=? AND status IN ('pending','running')`, now, id)
+		if err != nil {
+			return err
 		}
-		return domain.Operation{}, ErrOperationConflict
-	}
-	if _, err = tx.Exec(`INSERT INTO operation_events(operation_id,type,message,created_at) VALUES(?,'cancelled','用户已请求中止；检查是否有部分外部或文件操作完成',?)`, id, now); err != nil {
-		return domain.Operation{}, err
-	}
-	if err = tx.Commit(); err != nil {
+		if changed, err := updated.RowsAffected(); err != nil {
+			return err
+		} else if changed != 1 {
+			var exists int
+			if err = tx.QueryRow("SELECT 1 FROM operations WHERE id=?", id).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
+				return sql.ErrNoRows
+			} else if err != nil {
+				return err
+			}
+			return ErrOperationConflict
+		}
+		_, err = tx.Exec(`INSERT INTO operation_events(operation_id,type,message,created_at) VALUES(?,'cancelled','用户已请求中止；检查是否有部分外部或文件操作完成',?)`, id, now)
+		return err
+	})
+	if err != nil {
 		return domain.Operation{}, err
 	}
 	return s.GetOperation(id)
@@ -167,37 +160,29 @@ func (s *Store) CancelOperation(id string) (domain.Operation, error) {
 // SetOperationInboxClosed dismisses or restores a terminal standalone
 // operation in the attention queue without changing its execution status.
 func (s *Store) SetOperationInboxClosed(id string, closed bool) (domain.Operation, error) {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return domain.Operation{}, err
-	}
-	defer tx.Rollback()
-	var status, closedAt, workflowCandidateID string
-	if err = tx.QueryRow(`SELECT status,inbox_closed_at,workflow_candidate_id FROM operations WHERE id=?`, id).Scan(&status, &closedAt, &workflowCandidateID); err != nil {
-		return domain.Operation{}, err
-	}
-	if workflowCandidateID != "" || (status != "failed" && status != "needs_review") {
-		return domain.Operation{}, ErrOperationConflict
-	}
-	currentlyClosed := closedAt != ""
-	if currentlyClosed == closed {
-		if err = tx.Commit(); err != nil {
-			return domain.Operation{}, err
+	err := s.withTx(func(tx *sql.Tx) error {
+		var status, closedAt, workflowCandidateID string
+		if err := tx.QueryRow(`SELECT status,inbox_closed_at,workflow_candidate_id FROM operations WHERE id=?`, id).Scan(&status, &closedAt, &workflowCandidateID); err != nil {
+			return err
 		}
-		return s.GetOperation(id)
-	}
-	now := stamp()
-	nextClosedAt, eventType, message := "", "todo_reopened", "用户将此操作重新加入待办；操作状态和历史保持不变"
-	if closed {
-		nextClosedAt, eventType, message = now, "todo_closed", "用户关闭此操作的待办；操作状态和历史保持不变"
-	}
-	if _, err = tx.Exec(`UPDATE operations SET inbox_closed_at=? WHERE id=?`, nextClosedAt, id); err != nil {
-		return domain.Operation{}, err
-	}
-	if _, err = tx.Exec(`INSERT INTO operation_events(operation_id,type,message,created_at) VALUES(?,?,?,?)`, id, eventType, message, now); err != nil {
-		return domain.Operation{}, err
-	}
-	if err = tx.Commit(); err != nil {
+		if workflowCandidateID != "" || (status != "failed" && status != "needs_review") {
+			return ErrOperationConflict
+		}
+		if (closedAt != "") == closed {
+			return nil
+		}
+		now := stamp()
+		nextClosedAt, eventType, message := "", "todo_reopened", "用户将此操作重新加入待办；操作状态和历史保持不变"
+		if closed {
+			nextClosedAt, eventType, message = now, "todo_closed", "用户关闭此操作的待办；操作状态和历史保持不变"
+		}
+		if _, err := tx.Exec(`UPDATE operations SET inbox_closed_at=? WHERE id=?`, nextClosedAt, id); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO operation_events(operation_id,type,message,created_at) VALUES(?,?,?,?)`, id, eventType, message, now)
+		return err
+	})
+	if err != nil {
 		return domain.Operation{}, err
 	}
 	return s.GetOperation(id)
@@ -216,54 +201,41 @@ func (s *Store) FinishOperation(id, status, errorCode, errorMessage string, resu
 	if len(errorMessage) > 2000 {
 		errorMessage = errorMessage[:2000]
 	}
-	resultText := ""
-	if len(resultJSON) > 0 {
-		resultText = string(resultJSON)
-	}
+	resultText := string(resultJSON)
 	now := stamp()
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	updated, err := tx.Exec(`UPDATE operations SET status=?,result_json=?,error_code=?,error_message=?,updated_at=? WHERE id=? AND status='running'`, status, resultText, errorCode, errorMessage, now, id)
-	if err != nil {
-		return err
-	}
-	changed, err := updated.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if changed != 1 {
-		return ErrOperationConflict
-	}
-	message := "操作完成"
-	if status != "succeeded" {
-		message = errorMessage
-		if message == "" {
-			message = "操作需要处理"
+	return s.withTx(func(tx *sql.Tx) error {
+		updated, err := tx.Exec(`UPDATE operations SET status=?,result_json=?,error_code=?,error_message=?,updated_at=? WHERE id=? AND status='running'`, status, resultText, errorCode, errorMessage, now, id)
+		if err != nil {
+			return err
 		}
-	}
-	if _, err = tx.Exec("INSERT INTO operation_events(operation_id,type,message,created_at) VALUES(?,?,?,?)", id, status, message, now); err != nil {
+		if changed, err := updated.RowsAffected(); err != nil {
+			return err
+		} else if changed != 1 {
+			return ErrOperationConflict
+		}
+		message := "操作完成"
+		if status != "succeeded" {
+			message = errorMessage
+			if message == "" {
+				message = "操作需要处理"
+			}
+		}
+		_, err = tx.Exec("INSERT INTO operation_events(operation_id,type,message,created_at) VALUES(?,?,?,?)", id, status, message, now)
 		return err
-	}
-	return tx.Commit()
+	})
 }
 
 func (s *Store) UpdateOperationProgress(id string, progressJSON json.RawMessage) error {
 	if len(progressJSON) == 0 || len(progressJSON) > 16<<10 || !json.Valid(progressJSON) {
 		return errors.New("invalid operation progress")
 	}
-	now := stamp()
-	result, err := s.db.Exec("UPDATE operations SET progress_json=?,updated_at=? WHERE id=? AND status='running'", string(progressJSON), now, id)
+	result, err := s.db.Exec("UPDATE operations SET progress_json=?,updated_at=? WHERE id=? AND status='running'", string(progressJSON), stamp(), id)
 	if err != nil {
 		return err
 	}
-	changed, err := result.RowsAffected()
-	if err != nil {
+	if changed, err := result.RowsAffected(); err != nil {
 		return err
-	}
-	if changed != 1 {
+	} else if changed != 1 {
 		return ErrOperationConflict
 	}
 	return nil
@@ -283,31 +255,18 @@ func (s *Store) ListOperationsForMedia(limit, offset int, mediaKey string) ([]do
 	if len(mediaKey) > 256 {
 		return nil, 0, errors.New("invalid media key")
 	}
-	var total int
-	countQuery := "SELECT COUNT(*) FROM operations WHERE workflow_candidate_id=''"
-	listQuery := `SELECT id,kind,status,media_key,group_id,retry_of,idempotency_key,error_code,error_message,progress_json,attempts,max_attempts,created_at,updated_at,workflow_candidate_id,COALESCE(work_context_id,''),inbox_closed_at,
-		COALESCE((SELECT c.workflow_id FROM workflow_candidates c WHERE c.id=operations.workflow_candidate_id),''),
-		COALESCE((SELECT c.run_id FROM workflow_candidates c WHERE c.id=operations.workflow_candidate_id),''),
-		COALESCE((SELECT c.source_root_id FROM workflow_candidates c WHERE c.id=operations.workflow_candidate_id),''),
-		COALESCE((SELECT c.source_path FROM workflow_candidates c WHERE c.id=operations.workflow_candidate_id),'')
-		FROM operations WHERE workflow_candidate_id='' ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?`
-	args := []any{limit, offset}
+	where := "WHERE workflow_candidate_id=''"
 	countArgs := []any{}
 	if mediaKey != "" {
-		countQuery += " AND UPPER(media_key)=UPPER(?)"
-		listQuery = `SELECT id,kind,status,media_key,group_id,retry_of,idempotency_key,error_code,error_message,progress_json,attempts,max_attempts,created_at,updated_at,workflow_candidate_id,COALESCE(work_context_id,''),inbox_closed_at,
-			COALESCE((SELECT c.workflow_id FROM workflow_candidates c WHERE c.id=operations.workflow_candidate_id),''),
-			COALESCE((SELECT c.run_id FROM workflow_candidates c WHERE c.id=operations.workflow_candidate_id),''),
-			COALESCE((SELECT c.source_root_id FROM workflow_candidates c WHERE c.id=operations.workflow_candidate_id),''),
-			COALESCE((SELECT c.source_path FROM workflow_candidates c WHERE c.id=operations.workflow_candidate_id),'')
-			FROM operations WHERE workflow_candidate_id='' AND UPPER(media_key)=UPPER(?) ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?`
-		args = []any{mediaKey, limit, offset}
-		countArgs = []any{mediaKey}
+		where += " AND UPPER(media_key)=UPPER(?)"
+		countArgs = append(countArgs, mediaKey)
 	}
-	if err := s.db.QueryRow(countQuery, countArgs...).Scan(&total); err != nil {
+	var total int
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM operations "+where, countArgs...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	rows, err := s.db.Query(listQuery, args...)
+	listArgs := append(append([]any{}, countArgs...), limit, offset)
+	rows, err := s.db.Query(operationSummarySelect+" "+where+" ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?", listArgs...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -327,12 +286,8 @@ func (s *Store) ListOperationsForMedia(limit, offset int, mediaKey string) ([]do
 // ledger. Workflow-owned steps are counted and shown on their run detail.
 func (s *Store) OperationCounts() (map[string]int, error) {
 	out := map[string]int{
-		"pending":      0,
-		"running":      0,
-		"succeeded":    0,
-		"failed":       0,
-		"cancelled":    0,
-		"needs_review": 0,
+		"pending": 0, "running": 0, "succeeded": 0,
+		"failed": 0, "cancelled": 0, "needs_review": 0,
 	}
 	rows, err := s.db.Query("SELECT status,COUNT(*) FROM operations WHERE workflow_candidate_id='' GROUP BY status")
 	if err != nil {
@@ -368,21 +323,16 @@ func (s *Store) WorkbenchOperations(limit int) ([]domain.Operation, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	items := make([]domain.Operation, 0, limit)
 	for rows.Next() {
 		item, scanErr := scanWorkbenchOperationSummary(rows)
 		if scanErr != nil {
-			rows.Close()
 			return nil, scanErr
 		}
 		items = append(items, item)
 	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return nil, err
-	}
-	return items, nil
+	return items, rows.Err()
 }
 
 func scanWorkbenchOperationSummary(row operationScanner) (domain.Operation, error) {
@@ -408,21 +358,18 @@ func scanWorkbenchOperationSummary(row operationScanner) (domain.Operation, erro
 			continue
 		}
 		if item.Title == "" {
-			item.Title = projection.Metadata.Title
-			if item.Title == "" {
+			if projection.Metadata.Title != "" {
+				item.Title = projection.Metadata.Title
+			} else {
 				item.Title = projection.Title
 			}
 		}
 		if item.CoverURL == "" {
-			item.CoverURL = projection.Metadata.CoverURL
-			if item.CoverURL == "" {
-				item.CoverURL = projection.Metadata.PosterURL
-			}
-			if item.CoverURL == "" {
-				item.CoverURL = projection.CoverURL
-			}
-			if item.CoverURL == "" {
-				item.CoverURL = projection.PosterURL
+			for _, candidate := range []string{projection.Metadata.CoverURL, projection.Metadata.PosterURL, projection.CoverURL, projection.PosterURL} {
+				if candidate != "" {
+					item.CoverURL = candidate
+					break
+				}
 			}
 		}
 	}
@@ -430,12 +377,7 @@ func scanWorkbenchOperationSummary(row operationScanner) (domain.Operation, erro
 }
 
 func (s *Store) GetOperation(id string) (domain.Operation, error) {
-	return scanOperation(s.db.QueryRow(`SELECT id,kind,status,media_key,group_id,retry_of,idempotency_key,input_json,result_json,progress_json,error_code,error_message,attempts,max_attempts,created_at,updated_at,workflow_candidate_id,COALESCE(work_context_id,''),inbox_closed_at,
-		COALESCE((SELECT c.workflow_id FROM workflow_candidates c WHERE c.id=operations.workflow_candidate_id),''),
-		COALESCE((SELECT c.run_id FROM workflow_candidates c WHERE c.id=operations.workflow_candidate_id),''),
-		COALESCE((SELECT c.source_root_id FROM workflow_candidates c WHERE c.id=operations.workflow_candidate_id),''),
-		COALESCE((SELECT c.source_path FROM workflow_candidates c WHERE c.id=operations.workflow_candidate_id),'')
-		FROM operations WHERE id=?`, id))
+	return scanOperation(s.db.QueryRow(operationFullSelect+" WHERE id=?", id))
 }
 
 // LatestWorkflowOperationForCandidate uses only the explicit owner column;
@@ -457,39 +399,28 @@ func (s *Store) LatestWorkflowOperationForCandidate(candidateID, kind string) (d
 }
 
 func (s *Store) GetFileApplyForPreview(previewID string) (domain.Operation, error) {
-	return scanOperation(s.db.QueryRow(`SELECT id,kind,status,media_key,group_id,retry_of,idempotency_key,input_json,result_json,progress_json,error_code,error_message,attempts,max_attempts,created_at,updated_at,workflow_candidate_id,COALESCE(work_context_id,''),inbox_closed_at,
-		COALESCE((SELECT c.workflow_id FROM workflow_candidates c WHERE c.id=operations.workflow_candidate_id),''),
-		COALESCE((SELECT c.run_id FROM workflow_candidates c WHERE c.id=operations.workflow_candidate_id),''),
-		COALESCE((SELECT c.source_root_id FROM workflow_candidates c WHERE c.id=operations.workflow_candidate_id),''),
-		COALESCE((SELECT c.source_path FROM workflow_candidates c WHERE c.id=operations.workflow_candidate_id),'')
-		FROM operations WHERE kind='files.apply' AND group_id=? ORDER BY created_at DESC LIMIT 1`, previewID))
+	return scanOperation(s.db.QueryRow(operationFullSelect+" WHERE kind='files.apply' AND group_id=? ORDER BY created_at DESC LIMIT 1", previewID))
 }
 
 // RequeueFileApply reuses the original operation ID so the file commit's
 // receipt and private staging recovery remain idempotent across manual retries.
 func (s *Store) RequeueFileApply(id string) (domain.Operation, error) {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return domain.Operation{}, err
-	}
-	defer tx.Rollback()
 	now := stamp()
-	result, err := tx.Exec(`UPDATE operations SET status='pending',result_json='',progress_json='',error_code='',error_message='',max_attempts=MAX(max_attempts,attempts+1),updated_at=?
-		WHERE id=? AND kind='files.apply' AND status='failed'`, now, id)
+	err := s.withTx(func(tx *sql.Tx) error {
+		result, err := tx.Exec(`UPDATE operations SET status='pending',result_json='',progress_json='',error_code='',error_message='',max_attempts=MAX(max_attempts,attempts+1),updated_at=?
+			WHERE id=? AND kind='files.apply' AND status='failed'`, now, id)
+		if err != nil {
+			return err
+		}
+		if changed, err := result.RowsAffected(); err != nil {
+			return err
+		} else if changed != 1 {
+			return ErrOperationConflict
+		}
+		_, err = tx.Exec("INSERT INTO operation_events(operation_id,type,message,created_at) VALUES(?,'manual_retry','用户手动重试文件提交；沿用原提交编号恢复暂存或核对回执',?)", id, now)
+		return err
+	})
 	if err != nil {
-		return domain.Operation{}, err
-	}
-	changed, err := result.RowsAffected()
-	if err != nil {
-		return domain.Operation{}, err
-	}
-	if changed != 1 {
-		return domain.Operation{}, ErrOperationConflict
-	}
-	if _, err = tx.Exec("INSERT INTO operation_events(operation_id,type,message,created_at) VALUES(?,'manual_retry','用户手动重试文件提交；沿用原提交编号恢复暂存或核对回执',?)", id, now); err != nil {
-		return domain.Operation{}, err
-	}
-	if err = tx.Commit(); err != nil {
 		return domain.Operation{}, err
 	}
 	return s.GetOperation(id)
@@ -537,7 +468,7 @@ func scanOperation(row operationScanner) (domain.Operation, error) {
 	item.Input = json.RawMessage(inputJSON.String)
 	item.Result = json.RawMessage(resultJSON.String)
 	item.Progress = json.RawMessage(progressJSON.String)
-	return item, err
+	return item, nil
 }
 
 func scanOperationSummary(row operationScanner) (domain.Operation, error) {
@@ -548,7 +479,7 @@ func scanOperationSummary(row operationScanner) (domain.Operation, error) {
 		return item, err
 	}
 	item.Progress = json.RawMessage(progressJSON.String)
-	return item, err
+	return item, nil
 }
 
 func newOperationID() (string, error) {

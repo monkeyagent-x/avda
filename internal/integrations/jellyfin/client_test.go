@@ -13,6 +13,31 @@ import (
 	"time"
 )
 
+const (
+	pathLookupPageSize = 200
+	maxPathLookupItems = 10000
+	maxPathLookupBytes = 16 << 20
+)
+
+type mediaUpdateInfoDTO struct {
+	Updates []struct {
+		Path       string          `json:"Path"`
+		UpdateType MediaUpdateType `json:"UpdateType"`
+	} `json:"Updates"`
+}
+
+type remoteItem struct {
+	ID   string `json:"Id"`
+	Name string `json:"Name"`
+	Type string `json:"Type"`
+	Path string `json:"Path"`
+}
+
+type remoteItems struct {
+	Items            []remoteItem `json:"Items"`
+	TotalRecordCount int          `json:"TotalRecordCount"`
+}
+
 func testClient(t *testing.T, server *httptest.Server, timeout time.Duration) *Client {
 	t.Helper()
 	client, err := New(Config{URL: server.URL + "/jf", APIKey: "test-secret", Timeout: timeout})

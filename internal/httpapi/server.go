@@ -456,29 +456,22 @@ func (s *server) javdbStatusValue(r *http.Request) map[string]any {
 	}
 }
 
-func javdbCookieImportTransport(r *http.Request) bool {
+func trustedLANHTTPTransport(r *http.Request, optInEnv string) bool {
 	if secureCredentialTransport(r) {
 		return true
 	}
-	if !strings.EqualFold(strings.TrimSpace(os.Getenv("AVDA_ALLOW_HTTP_COOKIE_IMPORT")), "true") {
+	if !strings.EqualFold(strings.TrimSpace(os.Getenv(optInEnv)), "true") {
 		return false
 	}
-	// Cookie import over HTTP is an explicit opt-in, further limited to the
-	// direct-LAN CIDRs already used for browser control or a trusted proxy.
 	return trustedProxyRequest(r) || trustedClientCIDRRequest(r, "AVDA_HTTP_BROWSER_CONTROL_CIDRS")
 }
 
+func javdbCookieImportTransport(r *http.Request) bool {
+	return trustedLANHTTPTransport(r, "AVDA_ALLOW_HTTP_COOKIE_IMPORT")
+}
+
 func javdbBrowserControlTransport(r *http.Request) bool {
-	if secureCredentialTransport(r) {
-		return true
-	}
-	if !strings.EqualFold(strings.TrimSpace(os.Getenv("AVDA_ALLOW_HTTP_BROWSER_CONTROL")), "true") {
-		return false
-	}
-	// Plain HTTP browser control is only allowed from an explicitly configured
-	// proxy or direct-LAN CIDR. It does not relax Cookie import or aria2
-	// credentials, which still require secureCredentialTransport.
-	return trustedProxyRequest(r) || trustedClientCIDRRequest(r, "AVDA_HTTP_BROWSER_CONTROL_CIDRS")
+	return trustedLANHTTPTransport(r, "AVDA_ALLOW_HTTP_BROWSER_CONTROL")
 }
 
 func secureCredentialTransport(r *http.Request) bool {
@@ -801,16 +794,20 @@ func (s *server) settings(w http.ResponseWriter, r *http.Request) {
 	write(w, 200, value)
 }
 
+func directoryConfigPayload(value domain.DirectoryConfig, configured bool) map[string]any {
+	return map[string]any{
+		"import_root":        value.ImportRoot,
+		"import_roots":       value.ImportRoots,
+		"import_directories": importDirectoryChoices(value.ImportRoots),
+		"library_root":       value.LibraryRoot,
+		"configured":         configured,
+	}
+}
+
 func (s *server) directories(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		value := domain.NormalizeDirectoryConfig(s.currentDirectoryConfig())
-		write(w, http.StatusOK, map[string]any{
-			"import_root":        value.ImportRoot,
-			"import_roots":       value.ImportRoots,
-			"import_directories": importDirectoryChoices(value.ImportRoots),
-			"library_root":       value.LibraryRoot,
-			"configured":         value.Configured,
-		})
+		write(w, http.StatusOK, directoryConfigPayload(value, value.Configured))
 		return
 	}
 	var value domain.DirectoryConfig
@@ -828,13 +825,7 @@ func (s *server) directories(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.store.SetActiveDirectoryConfig(value)
-	write(w, http.StatusOK, map[string]any{
-		"import_root":        value.ImportRoot,
-		"import_roots":       value.ImportRoots,
-		"import_directories": importDirectoryChoices(value.ImportRoots),
-		"library_root":       value.LibraryRoot,
-		"configured":         true,
-	})
+	write(w, http.StatusOK, directoryConfigPayload(value, true))
 }
 func (s *server) events(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
