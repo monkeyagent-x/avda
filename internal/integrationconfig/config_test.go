@@ -2,8 +2,8 @@ package integrationconfig
 
 import (
 	"bytes"
-	"testing"
 	"slices"
+	"testing"
 
 	"avda/internal/integrations/mediaserver"
 )

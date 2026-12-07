@@ -715,12 +715,12 @@ func (s *server) checkIntegrations(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	write(w, http.StatusOK, map[string]any{
-		"checked_at":   time.Now().UTC().Format(time.RFC3339),
-		"media_server": out["jellyfin"],
+		"checked_at":    time.Now().UTC().Format(time.RFC3339),
+		"media_server":  out["jellyfin"],
 		"media_servers": mediaServers,
-		"jellyfin":     out["jellyfin"],
-		"notion":       out["notion"],
-		"javlibrary":   out["javlibrary"],
+		"jellyfin":      out["jellyfin"],
+		"notion":        out["notion"],
+		"javlibrary":    out["javlibrary"],
 	})
 }
 

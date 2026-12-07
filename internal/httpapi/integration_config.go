@@ -42,7 +42,7 @@ type integrationConfigView struct {
 		PathMapping        mediaserver.PathMapping `json:"path_mapping"`
 	} `json:"media_server"`
 	MediaServers []mediaServerInstanceView `json:"media_servers"`
-	MetaTube struct {
+	MetaTube     struct {
 		URL      string `json:"url"`
 		TokenSet bool   `json:"token_set"`
 	} `json:"metatube"`
@@ -125,9 +125,9 @@ func (s *server) integrationConfig(w http.ResponseWriter, r *http.Request) {
 			ClearAPIKey bool   `json:"clear_api_key"`
 			UserID      string `json:"user_id"`
 		} `json:"jellyfin"`
-		MediaServer  *mediaServerConfigInput   `json:"media_server"`
+		MediaServer  *mediaServerConfigInput    `json:"media_server"`
 		MediaServers []mediaServerInstanceInput `json:"media_servers"`
-		MetaTube *struct {
+		MetaTube     *struct {
 			URL        string `json:"url"`
 			TokenSet   bool   `json:"token_set"`
 			Token      string `json:"token"`
@@ -404,7 +404,9 @@ func (s *server) applyIntegrationConfig(previous, current integrationconfig.Conf
 		if mediaAdapter == nil {
 			mediaAdapter = s.opts.Jellyfin
 		}
-		if runtime, ok := mediaAdapter.(interface{ ConfigureInstances([]mediaserver.InstanceConfig) error }); ok {
+		if runtime, ok := mediaAdapter.(interface {
+			ConfigureInstances([]mediaserver.InstanceConfig) error
+		}); ok {
 			if err := runtime.ConfigureInstances(current.MediaServerInstances()); err != nil {
 				return applyFailed("media server configuration could not be applied")
 			}

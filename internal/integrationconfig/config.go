@@ -33,7 +33,7 @@ func ValidMediaServerInstanceID(id string) bool {
 const (
 	ProviderJellyfin = "jellyfin"
 	ProviderEmby     = "emby"
-	MaxMediaServers = 16
+	MaxMediaServers  = 16
 )
 
 type MediaServerConfig struct {
@@ -66,9 +66,9 @@ type Config struct {
 		APIKey string `json:"api_key"`
 		UserID string `json:"user_id"`
 	} `json:"jellyfin"`
-	MediaServer MediaServerConfig `json:"media_server,omitempty"`
+	MediaServer  MediaServerConfig     `json:"media_server,omitempty"`
 	MediaServers []MediaServerInstance `json:"media_servers,omitzero"`
-	MetaTube    struct {
+	MetaTube     struct {
 		URL   string `json:"url"`
 		Token string `json:"token"`
 	} `json:"metatube"`

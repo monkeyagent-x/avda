@@ -34,20 +34,20 @@ type mockAdapter struct {
 	refreshErr      error
 	healthErr       error
 
-	recentCalls       atomic.Int32
-	searchCalls       atomic.Int32
-	librariesCalls    atomic.Int32
-	browseCalls       atomic.Int32
-	notifyCalls       atomic.Int32
-	refreshCalls      atomic.Int32
-	lastNotifyPath    string
-	lastNotifyChange  ChangeType
-	lastFindByPath    string
-	lastRefreshPath   string
-	lastItemPathID    string
-	lastWebItemURLID  string
+	recentCalls        atomic.Int32
+	searchCalls        atomic.Int32
+	librariesCalls     atomic.Int32
+	browseCalls        atomic.Int32
+	notifyCalls        atomic.Int32
+	refreshCalls       atomic.Int32
+	lastNotifyPath     string
+	lastNotifyChange   ChangeType
+	lastFindByPath     string
+	lastRefreshPath    string
+	lastItemPathID     string
+	lastWebItemURLID   string
 	lastPrimaryImageID string
-	lastBrowseID      string
+	lastBrowseID       string
 }
 
 func (m *mockAdapter) Configured() bool { return m.configured }

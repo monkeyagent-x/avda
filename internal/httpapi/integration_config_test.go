@@ -6,16 +6,16 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"avda/internal/integrationconfig"
 	"avda/internal/integrations/javlibrary"
 	"avda/internal/integrations/jellyfin"
-	"avda/internal/integrations/notion"
 	"avda/internal/integrations/mediaserver"
+	"avda/internal/integrations/notion"
 	"avda/internal/metadatapi"
 	"avda/internal/store"
 )
