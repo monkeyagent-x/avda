@@ -159,22 +159,28 @@ func TestDMMPosterURLTransformationAndFallback(t *testing.T) {
 		want     string
 	}{
 		{
-			name:     "ipx-535 pl.jpg to pl.webp",
+			name:     "ipx-535 uses real pl.jpg",
 			coverURL: "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.jpg",
 			thumbURL: "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535ps.jpg",
-			want:     "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.webp",
+			want:     "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.jpg",
 		},
 		{
-			name:     "ebod-526 awsimgsrc pl.jpg to pl.webp with query",
+			name:     "ebod-526 awsimgsrc uses real pl.jpg with query",
 			coverURL: " https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/ebod00526/ebod00526pl.jpg?v=1 ",
 			thumbURL: "https://pics.dmm.co.jp/digital/video/ebod00526/ebod00526ps.jpg",
-			want:     "https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/ebod00526/ebod00526pl.webp?v=1",
+			want:     "https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/ebod00526/ebod00526pl.jpg?v=1",
 		},
 		{
-			name:     "already pl.webp",
+			name:     "pl.webp placeholder rejected and falls back to thumb",
 			coverURL: "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.webp",
 			thumbURL: "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535ps.jpg",
-			want:     "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.webp",
+			want:     "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535ps.jpg",
+		},
+		{
+			name:     "pl.webp in thumb also rejected",
+			coverURL: "",
+			thumbURL: "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.webp",
+			want:     "",
 		},
 		{
 			name:     "empty cover falls back to thumb",
@@ -207,10 +213,10 @@ func TestDMMPosterURLTransformationAndFallback(t *testing.T) {
 			want:     "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535ps.jpg",
 		},
 		{
-			name:     "thumb with pl.jpg transforms when cover empty",
+			name:     "thumb with pl.jpg accepted when cover empty",
 			coverURL: "",
 			thumbURL: "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.jpg",
-			want:     "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.webp",
+			want:     "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.jpg",
 		},
 	}
 
@@ -232,11 +238,11 @@ func TestR18DevPosterURLPrefersHighResWithFallback(t *testing.T) {
 		wantPoster string
 	}{
 		{
-			name:       "prefers pl.webp from jacket_full_url",
+			name:       "prefers pl.jpg from jacket_full_url",
 			coverURL:   "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.jpg",
 			thumbURL:   "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535ps.jpg",
 			wantCover:  "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.jpg",
-			wantPoster: "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.webp",
+			wantPoster: "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.jpg",
 		},
 		{
 			name:       "falls back to jacket_thumb_url",
@@ -288,11 +294,11 @@ func TestDMMPosterURLPrefersHighResWithFallback(t *testing.T) {
 		wantPoster string
 	}{
 		{
-			name:       "prefers pl.webp from packageImage.largeUrl",
+			name:       "prefers pl.jpg from packageImage.largeUrl",
 			largeURL:   "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.jpg",
 			mediumURL:  "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535ps.jpg",
 			wantCover:  "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.jpg",
-			wantPoster: "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.webp",
+			wantPoster: "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.jpg",
 		},
 		{
 			name:       "falls back to packageImage.mediumUrl",

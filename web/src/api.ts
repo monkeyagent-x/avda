@@ -835,6 +835,7 @@ export interface RescrapeImagePlan {
   existing_path?: string;
   existing_name?: string;
   existing_size?: number;
+  sibling_names?: string[];
   source_url?: string;
   status: "create" | "update" | "unavailable" | "skip";
 }

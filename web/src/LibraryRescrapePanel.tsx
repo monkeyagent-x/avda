@@ -104,16 +104,16 @@ function RescrapeImageDiffCard({ image }: { image: RescrapeImagePlan }) {
       </header>
       <div className="rescrape-art-compare">
         <div className="rescrape-art-slot">
-          <small>当前文件{image.existing_name ? ` · ${image.existing_name}` : ""}</small>
+          <small>当前文件{image.existing_name ? ` · ${image.existing_name}` : ""}{image.sibling_names?.length ? `（含同步 ${image.sibling_names.join("、")}）` : ""}</small>
           <LocalLibraryThumb path={image.existing_path} alt={`${image.role} 当前图片`} />
         </div>
         <span className="rescrape-art-arrow" aria-hidden="true">→</span>
         <div className="rescrape-art-slot">
-          <small>目标文件{image.planned_name ? ` · ${image.planned_name}` : ""}</small>
+          <small>目标文件{image.planned_name ? ` · ${image.planned_name}` : ""}{image.sibling_names?.length ? `（同步更新 ${image.sibling_names.length} 份同名海报）` : ""}</small>
           {image.status === "skip" || image.status === "unavailable" ? (
             <div className="rescrape-art-empty">{image.existing_name ? `保留 ${image.existing_name}` : "不写入新图片"}</div>
           ) : image.source_url && !remoteFailed ? (
-            <CachedExternalImage src={image.source_url} alt={`${image.role} 新图片预览`} className="rescrape-art-img" onError={() => setRemoteFailed(true)} />
+            <CachedExternalImage src={image.source_url} alt={`${image.role} 新图片预览`} className={image.role === "poster" ? "rescrape-art-img rescrape-art-img-poster" : "rescrape-art-img"} onError={() => setRemoteFailed(true)} />
           ) : (
             <div className="rescrape-art-empty">远端预览暂不可用，确认时仍尝试下载并在失败时保留旧图</div>
           )}
@@ -192,8 +192,8 @@ export function LibraryRescrapeReceiptView({ receipt }: { receipt: RescrapeRecei
     <div className="rescrape-receipt-view">
       <p>目标目录：<strong>媒体库 / {receipt.target_directory}</strong></p>
       <ul className="operation-subtitle-list">
-        {receipt.results.map((item) => (
-          <li key={item.role}>
+        {receipt.results.map((item, index) => (
+          <li key={`${item.role}-${item.path || item.kept_path || index}`}>
             <strong>{roleLabel[item.role] || item.role}</strong>
             <span>
               {receiptStatusLabel[item.status] || item.status}

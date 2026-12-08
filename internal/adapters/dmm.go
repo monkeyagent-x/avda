@@ -456,36 +456,44 @@ func dmmHighResolutionImage(raw string) string {
 	return strings.TrimSuffix(clean, "-"+match[1]+".jpg") + "jp-" + match[1] + ".jpg"
 }
 
-// dmmPosterURL prefers DMM's 590x800 vertical WebP poster derived from a
-// .../pl.jpg cover URL and falls back to thumbURL when unavailable.
+// dmmPosterURL prefers DMM's real .../pl.jpg package cover for the poster role
+// (whose right half is cropped during poster download) and falls back to
+// thumbURL when unavailable. It never selects DMM's .../pl.webp placeholder.
 func dmmPosterURL(coverURL, thumbURL string) string {
-	if poster := dmmVerticalPosterFromCover(coverURL); poster != "" {
-		return poster
+	if cover := dmmFullCoverURL(coverURL); cover != "" {
+		return cover
 	}
-	if poster := dmmVerticalPosterFromCover(thumbURL); poster != "" {
-		return poster
+	if cover := dmmFullCoverURL(thumbURL); cover != "" {
+		return cover
 	}
-	return strings.TrimSpace(thumbURL)
+	thumb := strings.TrimSpace(thumbURL)
+	if isDMMPlaceholderWebPURL(thumb) {
+		return ""
+	}
+	return thumb
 }
 
-func dmmVerticalPosterFromCover(raw string) string {
+func dmmFullCoverURL(raw string) string {
+	u, lowerPath := parseDMMHTTPSURL(raw)
+	if u == nil || !strings.HasSuffix(lowerPath, "pl.jpg") {
+		return ""
+	}
+	return u.String()
+}
+
+func isDMMPlaceholderWebPURL(raw string) bool {
+	u, lowerPath := parseDMMHTTPSURL(raw)
+	return u != nil && strings.HasSuffix(lowerPath, "pl.webp")
+}
+
+func parseDMMHTTPSURL(raw string) (*url.URL, string) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return ""
+		return nil, ""
 	}
 	u, err := url.Parse(raw)
 	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil || u.Fragment != "" || !isDMMHost(u.Hostname()) {
-		return ""
+		return nil, ""
 	}
-	lowerPath := strings.ToLower(u.Path)
-	switch {
-	case strings.HasSuffix(lowerPath, "pl.webp"):
-		return u.String()
-	case strings.HasSuffix(lowerPath, "pl.jpg"):
-		u.Path = u.Path[:len(u.Path)-len("pl.jpg")] + "pl.webp"
-		u.RawPath = ""
-		return u.String()
-	default:
-		return ""
-	}
+	return u, strings.ToLower(u.Path)
 }

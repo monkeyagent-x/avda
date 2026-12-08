@@ -6,6 +6,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -62,6 +65,9 @@ func rescrapeTestServer(t *testing.T, downloader files.ImageDownloader) (http.Ha
 	if err := os.WriteFile(filepath.Join(workDir, "IPX-535-poster.jpg"), []byte("old-poster"), 0644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(workDir, "poster.jpg"), []byte("old-generic-poster"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(workDir, "IPX-535-landscape.jpg"), []byte("old-landscape"), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +79,7 @@ func rescrapeTestServer(t *testing.T, downloader files.ImageDownloader) (http.Ha
 		Maker:       "IDEA POCKET",
 		Actors:      []string{"Actor"},
 		CoverURL:    "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.jpg",
-		PosterURL:   "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.webp",
+		PosterURL:   "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.jpg",
 	}
 	registry := map[string]metadata.Adapter{"r18dev": stubRescrapeAdapter{md: md}}
 	infos := []struct {
@@ -119,14 +125,29 @@ func sha256File(t *testing.T, p string) string {
 	return hex.EncodeToString(s[:])
 }
 
-func TestLibraryRescrapeAPIValidationAndEndToEnd(t *testing.T) {
-	webp := []byte{'R', 'I', 'F', 'F', 0x10, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', ' '}
-	jpg := []byte{0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 'J', 'F', 'I', 'F'}
-	dl := func(_ context.Context, _ string, _ int64, _ time.Duration, _ files.ProgressFunc, role string) ([]byte, string, string, error) {
-		if role == "poster" {
-			return webp, ".webp", "", nil
+func makeHTTPTestJacketJPEG(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, 800, 538))
+	for y := 0; y < 538; y++ {
+		for x := 0; x < 800; x++ {
+			if x < 400 {
+				img.SetNRGBA(x, y, color.NRGBA{R: uint8(35 + (x % 40)), G: uint8(110 + (y % 60)), B: uint8(185 + ((x + y) % 50)), A: 255})
+			} else {
+				img.SetNRGBA(x, y, color.NRGBA{R: uint8(190 + ((x - 400) % 60)), G: uint8(60 + (y % 120)), B: uint8(45 + ((x + y) % 80)), A: 255})
+			}
 		}
-		return jpg, ".jpg", "", nil
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 92}); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestLibraryRescrapeAPIValidationAndEndToEnd(t *testing.T) {
+	jacketJPG := makeHTTPTestJacketJPEG(t)
+	dl := func(_ context.Context, _ string, _ int64, _ time.Duration, _ files.ProgressFunc, _ string) ([]byte, string, string, error) {
+		return jacketJPG, ".jpg", "", nil
 	}
 	h, workDir, targetRel := rescrapeTestServer(t, dl)
 	call := func(method, path, body string) *httptest.ResponseRecorder {
@@ -212,8 +233,15 @@ func TestLibraryRescrapeAPIValidationAndEndToEnd(t *testing.T) {
 	if applyOp["status"] != "succeeded" {
 		t.Fatalf("apply op = %v", applyOp)
 	}
-	if got, err := os.ReadFile(filepath.Join(workDir, "IPX-535-poster.webp")); err != nil || !bytes.Equal(got, webp) {
-		t.Fatalf("poster.webp not written: %v", err)
+	for _, posterName := range []string{"IPX-535-poster.jpg", "poster.jpg"} {
+		got, err := os.ReadFile(filepath.Join(workDir, posterName))
+		if err != nil {
+			t.Fatalf("%s not written: %v", posterName, err)
+		}
+		decoded, _, decErr := image.Decode(bytes.NewReader(got))
+		if decErr != nil || decoded.Bounds().Dx() != 400 || decoded.Bounds().Dy() != 538 {
+			t.Fatalf("%s cropped dimensions mismatch: err=%v bounds=%v", posterName, decErr, decoded.Bounds())
+		}
 	}
 	if got := sha256File(t, filepath.Join(workDir, "IPX-535.mp4")); got != mp4Hash {
 		t.Fatalf("mp4 altered")
@@ -224,10 +252,10 @@ func TestLibraryRescrapeAPIValidationAndEndToEnd(t *testing.T) {
 }
 
 func TestLibraryRescrapeAPIPartialSuccessAndConcurrentStale(t *testing.T) {
-	webp := []byte{'R', 'I', 'F', 'F', 0x10, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', ' '}
+	jacketJPG := makeHTTPTestJacketJPEG(t)
 	dl := func(_ context.Context, _ string, _ int64, _ time.Duration, _ files.ProgressFunc, role string) ([]byte, string, string, error) {
 		if role == "poster" {
-			return webp, ".webp", "", nil
+			return jacketJPG, ".jpg", "", nil
 		}
 		return nil, "", "http_status", nil
 	}

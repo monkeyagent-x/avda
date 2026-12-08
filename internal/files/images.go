@@ -5,6 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	_ "image/gif"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"mime"
 	"net"
@@ -135,6 +141,9 @@ func downloadMetadataImage(ctx context.Context, raw string, limit int64, timeout
 	if reason != "" {
 		return nil, "", reason, nil
 	}
+	if isPlaceholderImageURL(role, startURL.String()) {
+		return nil, "", "placeholder_image", nil
+	}
 	resolver := net.DefaultResolver
 	transport := &http.Transport{
 		Proxy:                  nil,
@@ -182,9 +191,28 @@ func downloadMetadataImage(ctx context.Context, raw string, limit int64, timeout
 			if _, why := parseImageURL(req.URL.String()); why != "" {
 				return errors.New("unsafe redirect")
 			}
+			if isPlaceholderImageURL(role, req.URL.String()) {
+				return errors.New("placeholder redirect")
+			}
 			// The transport resolves and pins the address again for every hop.
 			return nil
 		},
+	}
+	return downloadMetadataImageWithClient(ctx, client, startURL, limit, progress, role)
+}
+
+func downloadMetadataImageWithClient(ctx context.Context, client *http.Client, startURL *url.URL, limit int64, progress ProgressFunc, role string) ([]byte, string, string, error) {
+	if limit <= 0 {
+		return nil, "", "total_size_limit", nil
+	}
+	if limit > maxImageBytes {
+		limit = maxImageBytes
+	}
+	if startURL == nil {
+		return nil, "", "invalid_url", nil
+	}
+	if isPlaceholderImageURL(role, startURL.String()) {
+		return nil, "", "placeholder_image", nil
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, startURL.String(), nil)
 	if err != nil {
@@ -196,11 +224,21 @@ func downloadMetadataImage(ctx context.Context, raw string, limit int64, timeout
 		if ctx.Err() != nil {
 			return nil, "", "", ctx.Err()
 		}
+		if strings.Contains(err.Error(), "placeholder redirect") {
+			return nil, "", "placeholder_image", nil
+		}
 		return nil, "", "request_failed", nil
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, "", "http_status", nil
+	}
+	finalURL := startURL.String()
+	if resp.Request != nil && resp.Request.URL != nil {
+		finalURL = resp.Request.URL.String()
+	}
+	if isPlaceholderImageURL(role, finalURL) {
+		return nil, "", "placeholder_image", nil
 	}
 	declared := imageContentType(resp.Header.Get("Content-Type"))
 	if declared == "" {
@@ -254,12 +292,213 @@ func downloadMetadataImage(ctx context.Context, raw string, limit int64, timeout
 	if actual == "" || actual != declared {
 		return nil, "", "unsupported_type", nil
 	}
+	processed, processedExt, procReason := prepareDownloadedArtwork(role, finalURL, buf.Bytes(), ext, true)
+	if procReason != "" {
+		return nil, "", procReason, nil
+	}
 	if progress != nil {
 		if err := progress(Progress{Phase: "images", CurrentFile: role, BytesDone: copied, BytesTotal: copied}); err != nil {
 			return nil, "", "", err
 		}
 	}
-	return buf.Bytes(), ext, "", nil
+	return processed, processedExt, "", nil
+}
+
+func isDMMHostname(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	return host == "dmm.co.jp" || strings.HasSuffix(host, ".dmm.co.jp") ||
+		host == "dmm.com" || strings.HasSuffix(host, ".dmm.com")
+}
+
+// isPlaceholderImageURL rejects known placeholder image URLs such as DMM's
+// .../pl.webp "NOW PRINTING" graphic and common now_printing/noimage paths.
+func isPlaceholderImageURL(role, raw string) bool {
+	if role == "preview" {
+		return false
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	lowerPath := strings.ToLower(u.Path)
+	for _, marker := range []string{"now_printing", "nowprinting", "now-printing", "noimage", "no_image"} {
+		if strings.Contains(lowerPath, marker) {
+			return true
+		}
+	}
+	if isDMMHostname(u.Hostname()) && strings.HasSuffix(lowerPath, "pl.webp") {
+		return true
+	}
+	return false
+}
+
+func prepareDownloadedArtwork(role, sourceURL string, data []byte, ext string, requireDecode bool) ([]byte, string, string) {
+	if isPlaceholderImageURL(role, sourceURL) {
+		return nil, "", "placeholder_image"
+	}
+	if role == "preview" {
+		return data, ext, ""
+	}
+	if ext == ".webp" {
+		return data, ext, ""
+	}
+	img, format, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		if !requireDecode {
+			return data, ext, ""
+		}
+		return nil, "", "invalid_image"
+	}
+	if isPlaceholderImage(img) {
+		return nil, "", "placeholder_image"
+	}
+	if role != "poster" {
+		return data, ext, ""
+	}
+	bounds := img.Bounds()
+	w, h := bounds.Dx(), bounds.Dy()
+	if w <= h {
+		return data, ext, ""
+	}
+	cropped := cropPosterRightHalf(img)
+	if isPlaceholderImage(cropped) {
+		return nil, "", "placeholder_image"
+	}
+	var out bytes.Buffer
+	if format == "png" {
+		if encodeErr := png.Encode(&out, cropped); encodeErr != nil {
+			return nil, "", "invalid_image"
+		}
+		return out.Bytes(), ".png", ""
+	}
+	if encodeErr := jpeg.Encode(&out, cropped, &jpeg.Options{Quality: 92}); encodeErr != nil {
+		return nil, "", "invalid_image"
+	}
+	return out.Bytes(), ".jpg", ""
+}
+
+// cropPosterRightHalf extracts the front-cover vertical right half from a
+// landscape package jacket (such as DMM's 800x538 .../pl.jpg -> 400x538).
+func cropPosterRightHalf(img image.Image) image.Image {
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	cropW := w / 2
+	if maxW := (h * 3) / 4; maxW > 0 && cropW > maxW {
+		cropW = maxW
+	}
+	if cropW < 1 {
+		cropW = 1
+	}
+	srcRect := image.Rect(b.Max.X-cropW, b.Min.Y, b.Max.X, b.Max.Y)
+	dst := image.NewNRGBA(image.Rect(0, 0, cropW, h))
+	draw.Draw(dst, dst.Bounds(), img, srcRect.Min, draw.Src)
+	return dst
+}
+
+// isPlaceholderImage detects solid/blank images and DMM-style "NOW PRINTING"
+// placeholder cards (flat light/gray card background, uniform outer margins,
+// and near-achromatic centered text).
+func isPlaceholderImage(img image.Image) bool {
+	if img == nil {
+		return true
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w < 32 || h < 32 {
+		return true
+	}
+	const grid = 64
+	type sample struct {
+		r, g, b uint8
+		border  bool
+	}
+	samples := make([]sample, 0, grid*grid)
+	var borderBuckets [4096]int
+	var bucketSumR, bucketSumG, bucketSumB [4096]int
+	bestBucket := 0
+	bestBucketCount := -1
+	for gy := 0; gy < grid; gy++ {
+		y := b.Min.Y + (gy*h)/grid
+		for gx := 0; gx < grid; gx++ {
+			x := b.Min.X + (gx*w)/grid
+			c := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
+			isBorder := gx < 4 || gx >= grid-4 || gy < 4 || gy >= grid-4
+			samples = append(samples, sample{r: c.R, g: c.G, b: c.B, border: isBorder})
+			if isBorder {
+				key := (int(c.R>>4) << 8) | (int(c.G>>4) << 4) | int(c.B>>4)
+				borderBuckets[key]++
+				bucketSumR[key] += int(c.R)
+				bucketSumG[key] += int(c.G)
+				bucketSumB[key] += int(c.B)
+				if borderBuckets[key] > bestBucketCount {
+					bestBucketCount = borderBuckets[key]
+					bestBucket = key
+				}
+			}
+		}
+	}
+	if bestBucketCount <= 0 {
+		return true
+	}
+	bgR := uint8(bucketSumR[bestBucket] / bestBucketCount)
+	bgG := uint8(bucketSumG[bestBucket] / bestBucketCount)
+	bgB := uint8(bucketSumB[bestBucket] / bestBucketCount)
+
+	total := len(samples)
+	bgCount := 0
+	borderTotal := 0
+	borderBgCount := 0
+	chromaCount := 0
+	for _, s := range samples {
+		nearBG := absDiffU8(s.r, bgR) <= 18 && absDiffU8(s.g, bgG) <= 18 && absDiffU8(s.b, bgB) <= 18
+		if nearBG {
+			bgCount++
+		}
+		if s.border {
+			borderTotal++
+			if nearBG {
+				borderBgCount++
+			}
+		}
+		maxC := maxU8(s.r, maxU8(s.g, s.b))
+		minC := minU8(s.r, minU8(s.g, s.b))
+		if int(maxC)-int(minC) > 28 {
+			chromaCount++
+		}
+	}
+	bgRatio := float64(bgCount) / float64(total)
+	borderRatio := float64(borderBgCount) / float64(borderTotal)
+	chromaRatio := float64(chromaCount) / float64(total)
+
+	if bgRatio >= 0.97 {
+		return true
+	}
+	return bgRatio >= 0.84 && borderRatio >= 0.88 && chromaRatio <= 0.03
+}
+
+func absDiffU8(a, b uint8) uint8 {
+	if a > b {
+		return a - b
+	}
+	return b - a
+}
+
+func maxU8(a, b uint8) uint8 {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func minU8(a, b uint8) uint8 {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 // ValidateRemoteImageURL checks the URL syntax accepted by the remote image

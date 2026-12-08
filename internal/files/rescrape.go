@@ -52,14 +52,15 @@ type RescrapeNFODiff struct {
 }
 
 type RescrapeImagePlan struct {
-	Role         string `json:"role"`
-	TargetBase   string `json:"target_base"`
-	PlannedName  string `json:"planned_name,omitempty"`
-	ExistingPath string `json:"existing_path,omitempty"`
-	ExistingName string `json:"existing_name,omitempty"`
-	ExistingSize int64  `json:"existing_size,omitempty"`
-	SourceURL    string `json:"source_url,omitempty"`
-	Status       string `json:"status"`
+	Role         string   `json:"role"`
+	TargetBase   string   `json:"target_base"`
+	PlannedName  string   `json:"planned_name,omitempty"`
+	ExistingPath string   `json:"existing_path,omitempty"`
+	ExistingName string   `json:"existing_name,omitempty"`
+	ExistingSize int64    `json:"existing_size,omitempty"`
+	SiblingNames []string `json:"sibling_names,omitempty"`
+	SourceURL    string   `json:"source_url,omitempty"`
+	Status       string   `json:"status"`
 }
 
 type RescrapeMediaFile struct {
@@ -345,11 +346,11 @@ func BuildLibraryRescrapePlan(ctx context.Context, cfg Config, opts RescrapeOpti
 	posterBase := renderImageBase(output.PosterFilename, identity, title, md.Maker, md.ReleaseDate, md.Actors, output.ActorSeparator, identity+"-poster")
 	coverBase := renderImageBase(output.CoverFilename, identity, title, md.Maker, md.ReleaseDate, md.Actors, output.ActorSeparator, identity+"-landscape")
 
-	existingPoster := pickExistingArtwork(imageEntries, posterBase, []string{"poster", "folder"}, nfoImageForRole(nfoEvidence, "poster"))
-	existingCover := pickExistingArtwork(imageEntries, coverBase, []string{"landscape", "cover", "fanart"}, nfoImageForRole(nfoEvidence, "backdrop"))
+	existingPoster, posterSiblings := pickArtworkFiles(imageEntries, posterBase, []string{identity + "-poster", "poster"}, []string{"folder"}, nfoImageForRole(nfoEvidence, "poster"))
+	existingCover, coverSiblings := pickArtworkFiles(imageEntries, coverBase, []string{identity + "-landscape", "landscape", "cover"}, []string{"fanart"}, nfoImageForRole(nfoEvidence, "backdrop"))
 
-	posterPlan := buildImagePlan("poster", targetRel, posterBase, md.PosterURL, opts.IncludePoster, existingPoster)
-	coverPlan := buildImagePlan("landscape", targetRel, coverBase, md.CoverURL, opts.IncludeCover, existingCover)
+	posterPlan := buildImagePlan("poster", targetRel, posterBase, md.PosterURL, opts.IncludePoster, existingPoster, posterSiblings)
+	coverPlan := buildImagePlan("landscape", targetRel, coverBase, md.CoverURL, opts.IncludeCover, existingCover, coverSiblings)
 	plan.Images = []RescrapeImagePlan{posterPlan, coverPlan}
 
 	previewImages := make([]ImageResult, 0, 2)
@@ -460,6 +461,9 @@ func ApplyLibraryRescrape(ctx context.Context, cfg Config, opts RescrapeOptions,
 		body, ext, reason, dlErr := downloader(ctx, img.SourceURL, maxImageBytes, timeout, nil, img.Role)
 		if dlErr != nil {
 			return zero, dlErr
+		}
+		if reason == "" && len(body) > 0 && ext != "" {
+			body, ext, reason = prepareDownloadedArtwork(img.Role, img.SourceURL, body, ext, false)
 		}
 		if reason != "" || len(body) == 0 || ext == "" {
 			if reason == "" {
@@ -623,6 +627,52 @@ func ApplyLibraryRescrape(ctx context.Context, cfg Config, opts RescrapeOptions,
 			Size:         int64(len(asset.body)),
 			SHA256:       asset.sha256,
 		})
+		writtenNames := map[string]bool{targetName: true}
+		for _, sibName := range img.SiblingNames {
+			sibBase := strings.TrimSuffix(sibName, filepath.Ext(sibName))
+			sibTarget := sibBase + asset.ext
+			if !safeRelative(sibTarget) || filepath.Base(sibTarget) != sibTarget {
+				failedCount++
+				receipt.Results = append(receipt.Results, RescrapeFileResult{
+					Role:     img.Role,
+					Status:   "failed",
+					KeptPath: joinRelIfPresent(freshUnderLock.TargetDirectory, sibName),
+					Reason:   "invalid_target_name",
+				})
+				continue
+			}
+			if !writtenNames[sibTarget] {
+				if writeErr := writeRescrapeFileAtomically(ctx, dir, sibTarget, asset.body, cfg, fm, taskID); writeErr != nil {
+					failedCount++
+					receipt.Results = append(receipt.Results, RescrapeFileResult{
+						Role:     img.Role,
+						Status:   "failed",
+						KeptPath: joinRelIfPresent(freshUnderLock.TargetDirectory, sibName),
+						Reason:   "write_failed",
+					})
+					receipt.Warnings = append(receipt.Warnings, imageWarning(img.Role, "write_failed"))
+					continue
+				}
+				writtenNames[sibTarget] = true
+			}
+			var sibReplaced string
+			if sibName != sibTarget {
+				if unlinkErr := unix.Unlinkat(int(dir.Fd()), sibName, 0); unlinkErr != nil && !errors.Is(unlinkErr, unix.ENOENT) {
+					receipt.Warnings = append(receipt.Warnings, "已保存新图片 "+sibTarget+"，但移除旧图片 "+sibName+" 失败。")
+				} else {
+					sibReplaced = joinRelIfPresent(freshUnderLock.TargetDirectory, sibName)
+				}
+			}
+			savedCount++
+			receipt.Results = append(receipt.Results, RescrapeFileResult{
+				Role:         img.Role,
+				Status:       "saved",
+				Path:         freshUnderLock.TargetDirectory + "/" + sibTarget,
+				ReplacedPath: sibReplaced,
+				Size:         int64(len(asset.body)),
+				SHA256:       asset.sha256,
+			})
+		}
 	}
 
 	if opts.IncludeNFO {
@@ -806,14 +856,17 @@ func nfoImageForRole(ev NFOEvidence, role string) string {
 	return ""
 }
 
-func pickExistingArtwork(images []RescrapeSnapshotEntry, targetBase string, aliases []string, nfoHint string) *RescrapeSnapshotEntry {
-	if nfoHint != "" {
-		for i := range images {
-			if images[i].Name == nfoHint {
-				return &images[i]
-			}
+func pickArtworkFiles(images []RescrapeSnapshotEntry, targetBase string, aliases []string, fallbackAliases []string, nfoHint string) (*RescrapeSnapshotEntry, []string) {
+	seen := make(map[string]bool)
+	var matches []RescrapeSnapshotEntry
+	addMatch := func(entry RescrapeSnapshotEntry) {
+		if seen[entry.Name] {
+			return
 		}
+		seen[entry.Name] = true
+		matches = append(matches, entry)
 	}
+
 	candidates := append([]string{targetBase}, aliases...)
 	for _, candidate := range candidates {
 		if candidate == "" {
@@ -822,18 +875,75 @@ func pickExistingArtwork(images []RescrapeSnapshotEntry, targetBase string, alia
 		for i := range images {
 			stem := strings.TrimSuffix(images[i].Name, filepath.Ext(images[i].Name))
 			if strings.EqualFold(stem, candidate) {
-				return &images[i]
+				addMatch(images[i])
 			}
 		}
 	}
-	return nil
+	if nfoHint != "" {
+		for i := range images {
+			if images[i].Name == nfoHint {
+				addMatch(images[i])
+			}
+		}
+	}
+	if len(matches) == 0 {
+		for _, candidate := range fallbackAliases {
+			if candidate == "" {
+				continue
+			}
+			for i := range images {
+				stem := strings.TrimSuffix(images[i].Name, filepath.Ext(images[i].Name))
+				if strings.EqualFold(stem, candidate) {
+					addMatch(images[i])
+				}
+			}
+		}
+	}
+	if len(matches) == 0 {
+		return nil, nil
+	}
+
+	primaryIdx := 0
+	foundPreferred := false
+	if targetBase != "" {
+		for i, m := range matches {
+			stem := strings.TrimSuffix(m.Name, filepath.Ext(m.Name))
+			if strings.EqualFold(stem, targetBase) {
+				primaryIdx = i
+				foundPreferred = true
+				break
+			}
+		}
+	}
+	if !foundPreferred && nfoHint != "" {
+		for i, m := range matches {
+			if m.Name == nfoHint {
+				primaryIdx = i
+				break
+			}
+		}
+	}
+	primary := matches[primaryIdx]
+	var siblings []string
+	for i, m := range matches {
+		if i != primaryIdx {
+			siblings = append(siblings, m.Name)
+		}
+	}
+	return &primary, siblings
 }
 
-func buildImagePlan(role, targetDir, targetBase, sourceURL string, enabled bool, existing *RescrapeSnapshotEntry) RescrapeImagePlan {
+func buildImagePlan(role, targetDir, targetBase, sourceURL string, enabled bool, existing *RescrapeSnapshotEntry, siblings []string) RescrapeImagePlan {
+	if existing != nil {
+		if existingStem := component(strings.TrimSuffix(existing.Name, filepath.Ext(existing.Name))); existingStem != "" {
+			targetBase = existingStem
+		}
+	}
 	p := RescrapeImagePlan{
-		Role:       role,
-		TargetBase: targetBase,
-		SourceURL:  strings.TrimSpace(sourceURL),
+		Role:         role,
+		TargetBase:   targetBase,
+		SiblingNames: append([]string(nil), siblings...),
+		SourceURL:    strings.TrimSpace(sourceURL),
 	}
 	if existing != nil {
 		p.ExistingName = existing.Name

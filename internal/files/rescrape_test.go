@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"image"
+	"image/color"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,12 +17,9 @@ import (
 	"avda/internal/metadata"
 )
 
-func testJPEGBytes() []byte {
-	return []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F'}
-}
-
-func testWEBPBytes() []byte {
-	return []byte{'R', 'I', 'F', 'F', 0x10, 0x00, 0x00, 0x00, 'W', 'E', 'B', 'P', 'V', 'P', '8', ' '}
+func testLandscapeCoverJPEG(t *testing.T) []byte {
+	t.Helper()
+	return encodeTestJPEG(t, makeDMMJacketFixture(800, 538))
 }
 
 func fileDigest(t *testing.T, path string) string {
@@ -54,6 +53,9 @@ func setupLibraryWorkFixture(t *testing.T) (Config, string) {
 	if err := os.WriteFile(filepath.Join(workDir, "IPX-535-poster.jpg"), []byte("old-poster-bytes"), 0644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(workDir, "poster.jpg"), []byte("old-generic-poster-bytes"), 0644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(workDir, "IPX-535-landscape.jpg"), []byte("old-landscape-bytes"), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -69,11 +71,27 @@ func setupLibraryWorkFixture(t *testing.T) (Config, string) {
 	return cfg, filepath.ToSlash(workRel)
 }
 
+func assertPosterCroppedToRightHalf(t *testing.T, data []byte) {
+	t.Helper()
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("decode poster: %v", err)
+	}
+	if img.Bounds().Dx() != 400 || img.Bounds().Dy() != 538 {
+		t.Fatalf("poster dimensions = %dx%d, want 400x538", img.Bounds().Dx(), img.Bounds().Dy())
+	}
+	c := color.NRGBAModel.Convert(img.At(200, 260)).(color.NRGBA)
+	if c.R < 170 || c.B > 120 {
+		t.Fatalf("poster did not preserve right-half front cover colors: %+v", c)
+	}
+}
+
 func TestLibraryRescrapePlanAndApplyPreservesVideoAndSTRM(t *testing.T) {
 	cfg, workRel := setupLibraryWorkFixture(t)
 	workDir := filepath.Join(cfg.LibraryRoot, filepath.FromSlash(workRel))
 	mp4HashBefore := fileDigest(t, filepath.Join(workDir, "IPX-535.mp4"))
 	strmHashBefore := fileDigest(t, filepath.Join(workDir, "IPX-535.strm"))
+	jacketBytes := testLandscapeCoverJPEG(t)
 
 	md := metadata.Metadata{
 		Number:      "IPX-535",
@@ -83,7 +101,7 @@ func TestLibraryRescrapePlanAndApplyPreservesVideoAndSTRM(t *testing.T) {
 		Maker:       "IDEA POCKET",
 		Actors:      []string{"Actor"},
 		CoverURL:    "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.jpg",
-		PosterURL:   "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.webp",
+		PosterURL:   "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.jpg",
 	}
 	opts := RescrapeOptions{
 		TargetPath:    workRel,
@@ -103,21 +121,25 @@ func TestLibraryRescrapePlanAndApplyPreservesVideoAndSTRM(t *testing.T) {
 	if plan.NFODiff.Status != "update" || !strings.Contains(plan.NFODiff.BeforeContent, "Old Title") || !strings.Contains(plan.NFODiff.AfterContent, "New Rescraped Title") {
 		t.Fatalf("unexpected NFO diff: %+v", plan.NFODiff)
 	}
+	if len(plan.Images) != 2 || len(plan.Images[0].SiblingNames) != 1 || plan.Images[0].SiblingNames[0] != "poster.jpg" {
+		t.Fatalf("expected sibling poster.jpg in plan, got %+v", plan.Images)
+	}
 	if len(plan.PreservedMedia) != 2 {
 		t.Fatalf("expected 2 preserved media files, got %+v", plan.PreservedMedia)
 	}
 
 	// Verify preview did not touch any files on disk.
 	if got, _ := os.ReadFile(filepath.Join(workDir, "IPX-535-poster.jpg")); string(got) != "old-poster-bytes" {
-		t.Fatalf("preview modified poster on disk")
+		t.Fatalf("preview modified IPX-535-poster.jpg on disk")
+	}
+	if got, _ := os.ReadFile(filepath.Join(workDir, "poster.jpg")); string(got) != "old-generic-poster-bytes" {
+		t.Fatalf("preview modified poster.jpg on disk")
 	}
 
 	downloader := func(_ context.Context, rawURL string, _ int64, _ time.Duration, _ ProgressFunc, role string) ([]byte, string, string, error) {
 		switch role {
-		case "poster":
-			return testWEBPBytes(), ".webp", "", nil
-		case "landscape":
-			return testJPEGBytes(), ".jpg", "", nil
+		case "poster", "landscape":
+			return jacketBytes, ".jpg", "", nil
 		default:
 			return nil, "", "unexpected_role", nil
 		}
@@ -131,18 +153,25 @@ func TestLibraryRescrapePlanAndApplyPreservesVideoAndSTRM(t *testing.T) {
 		t.Fatalf("expected full success, got partial: %+v", receipt)
 	}
 
-	// Old .jpg poster replaced by .webp; video & strm untouched.
-	if _, statErr := os.Stat(filepath.Join(workDir, "IPX-535-poster.jpg")); !os.IsNotExist(statErr) {
-		t.Fatalf("expected old poster jpg to be removed after webp replacement, got err=%v", statErr)
+	// Both IPX-535-poster.jpg and poster.jpg must be fixed with cropped 400x538 JPEG;
+	// landscape stays full 800x538; mp4 & strm remain byte-for-byte untouched.
+	for _, posterName := range []string{"IPX-535-poster.jpg", "poster.jpg"} {
+		got, readErr := os.ReadFile(filepath.Join(workDir, posterName))
+		if readErr != nil {
+			t.Fatalf("read %s: %v", posterName, readErr)
+		}
+		assertPosterCroppedToRightHalf(t, got)
 	}
-	if got, err := os.ReadFile(filepath.Join(workDir, "IPX-535-poster.webp")); err != nil || !bytes.Equal(got, testWEBPBytes()) {
-		t.Fatalf("poster webp mismatch: err=%v", err)
+	landBytes, err := os.ReadFile(filepath.Join(workDir, "IPX-535-landscape.jpg"))
+	if err != nil {
+		t.Fatalf("read landscape: %v", err)
 	}
-	if got, err := os.ReadFile(filepath.Join(workDir, "IPX-535-landscape.jpg")); err != nil || !bytes.Equal(got, testJPEGBytes()) {
-		t.Fatalf("landscape jpg mismatch: err=%v", err)
+	landImg, _, decErr := image.Decode(bytes.NewReader(landBytes))
+	if decErr != nil || landImg.Bounds().Dx() != 800 || landImg.Bounds().Dy() != 538 {
+		t.Fatalf("landscape mismatch: err=%v bounds=%v", decErr, landImg.Bounds())
 	}
 	nfoBytes, err := os.ReadFile(filepath.Join(workDir, "IPX-535.nfo"))
-	if err != nil || !strings.Contains(string(nfoBytes), "New Rescraped Title") || !strings.Contains(string(nfoBytes), "IPX-535-poster.webp") {
+	if err != nil || !strings.Contains(string(nfoBytes), "New Rescraped Title") || !strings.Contains(string(nfoBytes), "IPX-535-poster.jpg") {
 		t.Fatalf("updated NFO mismatch: err=%v body=%s", err, string(nfoBytes))
 	}
 	if got := fileDigest(t, filepath.Join(workDir, "IPX-535.mp4")); got != mp4HashBefore {
@@ -151,6 +180,75 @@ func TestLibraryRescrapePlanAndApplyPreservesVideoAndSTRM(t *testing.T) {
 	if got := fileDigest(t, filepath.Join(workDir, "IPX-535.strm")); got != strmHashBefore {
 		t.Fatalf("strm bytes changed: got %s want %s", got, strmHashBefore)
 	}
+}
+
+func TestLibraryRescrapeReplacesStaleWebPAndFixesSinglePosterJPG(t *testing.T) {
+	jacketBytes := testLandscapeCoverJPEG(t)
+	downloader := func(_ context.Context, _ string, _ int64, _ time.Duration, _ ProgressFunc, _ string) ([]byte, string, string, error) {
+		return jacketBytes, ".jpg", "", nil
+	}
+
+	// Case A: stale IPX-535-poster.webp + poster.jpg -> unlinks .webp, updates IPX-535-poster.jpg and poster.jpg.
+	cfgA, workRelA := setupLibraryWorkFixture(t)
+	workDirA := filepath.Join(cfgA.LibraryRoot, filepath.FromSlash(workRelA))
+	_ = os.Remove(filepath.Join(workDirA, "IPX-535-poster.jpg"))
+	if err := os.WriteFile(filepath.Join(workDirA, "IPX-535-poster.webp"), []byte("stale-now-printing-webp"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	mp4HashA := fileDigest(t, filepath.Join(workDirA, "IPX-535.mp4"))
+	strmHashA := fileDigest(t, filepath.Join(workDirA, "IPX-535.strm"))
+
+	md := metadata.Metadata{
+		Number:    "IPX-535",
+		Title:     "Fixed Title",
+		CoverURL:  "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.jpg",
+		PosterURL: "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.jpg",
+	}
+	optsA := RescrapeOptions{TargetPath: workRelA, Identity: "IPX-535", IncludeNFO: true, IncludePoster: true, IncludeCover: true}
+	planA, err := BuildLibraryRescrapePlan(context.Background(), cfgA, optsA, md)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplyLibraryRescrape(context.Background(), cfgA, optsA, planA, "task-webp-cleanup", md, downloader); err != nil {
+		t.Fatalf("ApplyLibraryRescrape: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(workDirA, "IPX-535-poster.webp")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected stale IPX-535-poster.webp to be removed, err=%v", statErr)
+	}
+	for _, posterName := range []string{"IPX-535-poster.jpg", "poster.jpg"} {
+		b, readErr := os.ReadFile(filepath.Join(workDirA, posterName))
+		if readErr != nil {
+			t.Fatalf("read %s: %v", posterName, readErr)
+		}
+		assertPosterCroppedToRightHalf(t, b)
+	}
+	if got := fileDigest(t, filepath.Join(workDirA, "IPX-535.mp4")); got != mp4HashA {
+		t.Fatalf("mp4 altered")
+	}
+	if got := fileDigest(t, filepath.Join(workDirA, "IPX-535.strm")); got != strmHashA {
+		t.Fatalf("strm altered")
+	}
+
+	// Case B: directory has ONLY poster.jpg -> updates poster.jpg in place rather than deleting it.
+	cfgB, workRelB := setupLibraryWorkFixture(t)
+	workDirB := filepath.Join(cfgB.LibraryRoot, filepath.FromSlash(workRelB))
+	_ = os.Remove(filepath.Join(workDirB, "IPX-535-poster.jpg"))
+	optsB := RescrapeOptions{TargetPath: workRelB, Identity: "IPX-535", IncludeNFO: true, IncludePoster: true, IncludeCover: false}
+	planB, err := BuildLibraryRescrapePlan(context.Background(), cfgB, optsB, md)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if planB.Images[0].TargetBase != "poster" || planB.Images[0].PlannedName != "poster.jpg" {
+		t.Fatalf("expected in-place poster.jpg plan, got %+v", planB.Images[0])
+	}
+	if _, err := ApplyLibraryRescrape(context.Background(), cfgB, optsB, planB, "task-single-poster", md, downloader); err != nil {
+		t.Fatalf("ApplyLibraryRescrape single poster: %v", err)
+	}
+	b, err := os.ReadFile(filepath.Join(workDirB, "poster.jpg"))
+	if err != nil {
+		t.Fatalf("read poster.jpg: %v", err)
+	}
+	assertPosterCroppedToRightHalf(t, b)
 }
 
 func TestLibraryRescrapeValidationErrors(t *testing.T) {
@@ -170,11 +268,12 @@ func TestLibraryRescrapeValidationErrors(t *testing.T) {
 func TestLibraryRescrapeConcurrentModificationAborts(t *testing.T) {
 	cfg, workRel := setupLibraryWorkFixture(t)
 	workDir := filepath.Join(cfg.LibraryRoot, filepath.FromSlash(workRel))
+	jacketBytes := testLandscapeCoverJPEG(t)
 	md := metadata.Metadata{
 		Number:    "IPX-535",
 		Title:     "New Title",
 		CoverURL:  "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.jpg",
-		PosterURL: "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.webp",
+		PosterURL: "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.jpg",
 	}
 	opts := RescrapeOptions{TargetPath: workRel, Identity: "IPX-535", IncludeNFO: true, IncludePoster: true, IncludeCover: true}
 
@@ -187,52 +286,63 @@ func TestLibraryRescrapeConcurrentModificationAborts(t *testing.T) {
 	downloader := func(_ context.Context, _ string, _ int64, _ time.Duration, _ ProgressFunc, role string) ([]byte, string, string, error) {
 		if role == "poster" {
 			_ = os.WriteFile(filepath.Join(workDir, "IPX-535.nfo"), []byte("<movie><title>Concurrent Edit</title></movie>"), 0644)
-			return testWEBPBytes(), ".webp", "", nil
 		}
-		return testJPEGBytes(), ".jpg", "", nil
+		return jacketBytes, ".jpg", "", nil
 	}
 
 	_, err = ApplyLibraryRescrape(context.Background(), cfg, opts, plan, "task-concurrent", md, downloader)
 	if !errors.Is(err, ErrStalePlan) {
 		t.Fatalf("expected ErrStalePlan on concurrent modification, got %v", err)
 	}
-	// Concurrent NFO edit must NOT be overwritten, and old poster must remain.
+	// Concurrent NFO edit must NOT be overwritten, and old posters must remain untouched.
 	if got, _ := os.ReadFile(filepath.Join(workDir, "IPX-535.nfo")); !strings.Contains(string(got), "Concurrent Edit") {
 		t.Fatalf("concurrent NFO edit was clobbered: %s", string(got))
 	}
-	if _, statErr := os.Stat(filepath.Join(workDir, "IPX-535-poster.webp")); !os.IsNotExist(statErr) {
-		t.Fatalf("new poster should not be written when stale")
+	if got, _ := os.ReadFile(filepath.Join(workDir, "IPX-535-poster.jpg")); string(got) != "old-poster-bytes" {
+		t.Fatalf("IPX-535-poster.jpg should not be overwritten when stale")
+	}
+	if got, _ := os.ReadFile(filepath.Join(workDir, "poster.jpg")); string(got) != "old-generic-poster-bytes" {
+		t.Fatalf("poster.jpg should not be overwritten when stale")
 	}
 }
 
-func TestLibraryRescrapeDownloadFailureAndPartialSuccess(t *testing.T) {
+func TestLibraryRescrapeDownloadFailurePlaceholderAndPartialSuccess(t *testing.T) {
 	cfg, workRel := setupLibraryWorkFixture(t)
 	workDir := filepath.Join(cfg.LibraryRoot, filepath.FromSlash(workRel))
 	strmHash := fileDigest(t, filepath.Join(workDir, "IPX-535.strm"))
+	jacketBytes := testLandscapeCoverJPEG(t)
+	nowPrintingBytes := encodeTestJPEG(t, makeNowPrintingFixture(590, 800))
+
 	md := metadata.Metadata{
 		Number:    "IPX-535",
 		Title:     "Partial Title",
 		CoverURL:  "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.jpg",
-		PosterURL: "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.webp",
+		PosterURL: "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.jpg",
 	}
 
-	// 1. All selected downloads fail (NFO disabled) -> returns error, keeps old poster/landscape.
+	// 1. Placeholder image returned for poster & HTTP error for cover -> error, keeps old posters & landscape.
 	optsImgsOnly := RescrapeOptions{TargetPath: workRel, Identity: "IPX-535", IncludeNFO: false, IncludePoster: true, IncludeCover: true}
 	plan1, err := BuildLibraryRescrapePlan(context.Background(), cfg, optsImgsOnly, md)
 	if err != nil {
 		t.Fatal(err)
 	}
-	failAll := func(_ context.Context, _ string, _ int64, _ time.Duration, _ ProgressFunc, _ string) ([]byte, string, string, error) {
+	rejectPlaceholder := func(_ context.Context, _ string, _ int64, _ time.Duration, _ ProgressFunc, role string) ([]byte, string, string, error) {
+		if role == "poster" {
+			return nowPrintingBytes, ".jpg", "", nil
+		}
 		return nil, "", "http_status", nil
 	}
-	if _, err := ApplyLibraryRescrape(context.Background(), cfg, optsImgsOnly, plan1, "task-fail-all", md, failAll); err == nil {
-		t.Fatal("expected error when all updates fail")
+	if _, err := ApplyLibraryRescrape(context.Background(), cfg, optsImgsOnly, plan1, "task-fail-all", md, rejectPlaceholder); err == nil {
+		t.Fatal("expected error when poster is NOW PRINTING placeholder and cover fails")
 	}
 	if got, _ := os.ReadFile(filepath.Join(workDir, "IPX-535-poster.jpg")); string(got) != "old-poster-bytes" {
-		t.Fatalf("old poster was lost on download failure")
+		t.Fatalf("old IPX-535-poster.jpg was lost on placeholder rejection")
+	}
+	if got, _ := os.ReadFile(filepath.Join(workDir, "poster.jpg")); string(got) != "old-generic-poster-bytes" {
+		t.Fatalf("old poster.jpg was lost on placeholder rejection")
 	}
 
-	// 2. Partial success: poster succeeds, landscape fails, NFO updates referencing new poster and kept old landscape.
+	// 2. Partial success: poster succeeds (updates both poster files), landscape fails, NFO updates referencing poster and kept old landscape.
 	optsAll := RescrapeOptions{TargetPath: workRel, Identity: "IPX-535", IncludeNFO: true, IncludePoster: true, IncludeCover: true}
 	plan2, err := BuildLibraryRescrapePlan(context.Background(), cfg, optsAll, md)
 	if err != nil {
@@ -240,7 +350,7 @@ func TestLibraryRescrapeDownloadFailureAndPartialSuccess(t *testing.T) {
 	}
 	partialDownloader := func(_ context.Context, _ string, _ int64, _ time.Duration, _ ProgressFunc, role string) ([]byte, string, string, error) {
 		if role == "poster" {
-			return testWEBPBytes(), ".webp", "", nil
+			return jacketBytes, ".jpg", "", nil
 		}
 		return nil, "", "request_failed", nil
 	}
@@ -251,14 +361,21 @@ func TestLibraryRescrapeDownloadFailureAndPartialSuccess(t *testing.T) {
 	if !receipt.Partial {
 		t.Fatalf("expected receipt.Partial=true, got %+v", receipt)
 	}
+	for _, posterName := range []string{"IPX-535-poster.jpg", "poster.jpg"} {
+		b, readErr := os.ReadFile(filepath.Join(workDir, posterName))
+		if readErr != nil {
+			t.Fatalf("read %s: %v", posterName, readErr)
+		}
+		assertPosterCroppedToRightHalf(t, b)
+	}
 	if got, _ := os.ReadFile(filepath.Join(workDir, "IPX-535-landscape.jpg")); string(got) != "old-landscape-bytes" {
 		t.Fatalf("failed landscape download did not preserve existing landscape.jpg")
 	}
 	nfoBytes, _ := os.ReadFile(filepath.Join(workDir, "IPX-535.nfo"))
-	if !strings.Contains(string(nfoBytes), "IPX-535-poster.webp") || !strings.Contains(string(nfoBytes), "IPX-535-landscape.jpg") {
+	if !strings.Contains(string(nfoBytes), "IPX-535-poster.jpg") || !strings.Contains(string(nfoBytes), "IPX-535-landscape.jpg") {
 		t.Fatalf("partial NFO did not reference saved poster and preserved landscape: %s", string(nfoBytes))
 	}
 	if got := fileDigest(t, filepath.Join(workDir, "IPX-535.strm")); got != strmHash {
-		t.Fatalf("strm bytes modified during partial rescrape")
+		t.Fatalf("strm bytes changed on partial rescrape")
 	}
 }

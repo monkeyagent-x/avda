@@ -5957,6 +5957,7 @@ h2:has(.section-title-icon), h3:has(.section-title-icon) { display: flex; align-
 .rescrape-art-slot small { color: #625e58; font-size: 11px; overflow-wrap: anywhere; }
 .rescrape-art-arrow { text-align: center; color: #a34f68; }
 .rescrape-art-img { width: 100%; max-height: 200px; object-fit: contain; border: 1px solid #e6dfdc; border-radius: 2px; background: #faf8f6; }
+.rescrape-art-img-poster { aspect-ratio: 400 / 538; max-width: 150px; margin-inline: auto; object-fit: cover; object-position: right center; }
 .rescrape-art-empty { display: grid; min-height: 92px; place-items: center; padding: 10px; border: 1px dashed #d8d0cc; color: #746d68; font-size: 12px; text-align: center; }
 .rescrape-preserved ul { display: grid; gap: 5px; margin: 0; padding: 0; list-style: none; }
 .rescrape-preserved li { display: flex; justify-content: space-between; gap: 10px; padding: 6px 8px; border-bottom: 1px solid #f0ebe8; font-size: 12px; }
