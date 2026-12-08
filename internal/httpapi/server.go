@@ -91,9 +91,10 @@ type Options struct {
 		Check(context.Context) error
 		SetWanted(context.Context, string) error
 	}
-	Subtitles  subtitlecat.Provider
-	Magnets    magnets.Provider
-	ImageCache *imagecache.Cache
+	Subtitles               subtitlecat.Provider
+	Magnets                 magnets.Provider
+	RescrapeImageDownloader files.ImageDownloader
+	ImageCache              *imagecache.Cache
 }
 type server struct {
 	store                        *store.Store
@@ -148,6 +149,7 @@ func New(st *store.Store, opts Options) http.Handler {
 	mux.HandleFunc("POST /api/v1/magnets/search", s.searchMagnets)
 	mux.HandleFunc("POST /api/v1/operations/subtitle-download", s.createSubtitleDownloadOperation)
 	mux.HandleFunc("POST /api/v1/operations/folder-preview", s.createFolderPreviewOperation)
+	mux.HandleFunc("POST /api/v1/operations/library-rescrape-preview", s.createLibraryRescrapePreviewOperation)
 	mux.HandleFunc("POST /api/v1/operations/{id}/apply", s.createFileApplyOperation)
 	mux.HandleFunc("POST /api/v1/operations/notion-upsert", s.createNotionUpsertOperation)
 	mux.HandleFunc("GET /api/v1/workflows", s.listWorkflows)

@@ -381,6 +381,10 @@ func (s *server) createFileApplyOperation(w http.ResponseWriter, r *http.Request
 		fail(w, http.StatusInternalServerError, "operation_store_failed", "无法读取文件整理预览")
 		return
 	}
+	if preview.Kind == "library.rescrape_preview" {
+		s.createLibraryRescrapeApplyOperation(w, r, preview, confirmation)
+		return
+	}
 	if preview.Kind != "files.preview" || preview.Status != "succeeded" {
 		fail(w, http.StatusConflict, "preview_not_ready", "只有无阻断项且成功完成的预览可以提交")
 		return
@@ -585,7 +589,26 @@ func (s *server) retryOperation(w http.ResponseWriter, r *http.Request) {
 		write(w, http.StatusAccepted, map[string]any{"operation": operation})
 		return
 	}
-	if previous.Kind != "metadata.lookup" && previous.Kind != "files.preview" || previous.Kind == "metadata.lookup" && s.opts.Metadata == nil {
+	if previous.Kind == "library.rescrape_apply" {
+		if previous.Status != "failed" || previous.ErrorCode == "stale_plan" || previous.ErrorCode == "blocked_plan" || previous.ErrorCode == "library_directory_not_found" || previous.ErrorCode == "non_library_path" || previous.ErrorCode == "metadata_invalid" {
+			fail(w, http.StatusConflict, "operation_not_retryable", "此重新刮削提交必须重新生成预览；只有可恢复的失败支持手动重试")
+			return
+		}
+		operation, retryErr := s.store.RetryOperation(previous.ID)
+		if retryErr != nil {
+			if errors.Is(retryErr, store.ErrOperationConflict) {
+				fail(w, http.StatusConflict, "operation_not_retryable", "只有失败的重新刮削提交可以手动恢复")
+			} else {
+				fail(w, http.StatusInternalServerError, "operation_store_failed", "无法保存重新刮削恢复操作")
+			}
+			return
+		}
+		go s.executeOperation(operation.ID, operation.Input)
+		w.Header().Set("Location", "/api/v1/operations/"+operation.ID)
+		write(w, http.StatusAccepted, map[string]any{"operation": operation})
+		return
+	}
+	if previous.Kind != "metadata.lookup" && previous.Kind != "files.preview" && previous.Kind != "library.rescrape_preview" || (previous.Kind == "metadata.lookup" || previous.Kind == "library.rescrape_preview") && s.opts.Metadata == nil {
 		fail(w, http.StatusConflict, "operation_not_retryable", "该操作类型暂不支持独立重试")
 		return
 	}
@@ -625,6 +648,10 @@ func (s *server) executeOperation(id string, input []byte) {
 		s.executeFolderPreviewOperation(ctx, id, input)
 	case "files.apply":
 		s.executeFileApplyOperation(ctx, id, input)
+	case "library.rescrape_preview":
+		s.executeLibraryRescrapePreviewOperation(ctx, id, input)
+	case "library.rescrape_apply":
+		s.executeLibraryRescrapeApplyOperation(ctx, id, input)
 	case "notion.upsert":
 		s.executeNotionUpsertOperation(ctx, id, input)
 	case "subtitles.download":

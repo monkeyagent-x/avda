@@ -111,17 +111,17 @@ export default function MediaBrowserPage({ capabilities, onOpenWork, initialRoot
 
   useEffect(() => { setDirectoryQuery(""); }, [root, relativePath]);
 
-  const openPath = (name: string, path: string, pathKind: MediaDirectoryEntry["kind"]) => {
+  const openPath = (name: string, path: string, pathKind: MediaDirectoryEntry["kind"], focus?: WorkContext["focus"]) => {
     const parentParts = path.split("/").filter(Boolean).slice(0, -1);
     const identity = identityFromFilename(name) || identityFromFilename(parentParts[parentParts.length - 1] || "");
-    onOpenWork({ identity: identity || undefined, title: name, root: root || undefined, path, pathKind, source: "local" });
+    onOpenWork({ identity: identity || undefined, title: name, root: root || undefined, path, pathKind, source: "local", ...(focus ? { focus } : {}) });
   };
   const openEntry = (entry: MediaDirectoryEntry) => openPath(entry.name, entry.path, entry.kind);
   const openCurrentDirectory = () => {
     const parts = relativePath.split("/").filter(Boolean);
     const name = parts[parts.length - 1];
-    if (!root || root === "library" || !name) return;
-    openPath(name, relativePath, "directory");
+    if (!root || !name) return;
+    openPath(name, relativePath, "directory", root === "library" ? "metadata" : undefined);
   };
 
   useEffect(() => {
@@ -264,9 +264,9 @@ export default function MediaBrowserPage({ capabilities, onOpenWork, initialRoot
           {normalizedDirectoryQuery && <p className="media-directory-result-count" role="status">找到 {visibleEntries.length} / {listing.entries.length} 个条目</p>}
           {noDirectoryMatches ? <div className="media-browser-state media-directory-no-matches"><strong>没有匹配的目录或文件</strong><p>试试其他名称，或清除查找内容查看全部条目。</p></div> : <>
           <div className="media-browser-layout">
-            {root !== "library" && pathParts.length > 0 && <div className="media-current-directory-tools">
+            {pathParts.length > 0 && <div className="media-current-directory-tools">
               <div><span><AppIcon name="folder" size={15} />当前目录</span><strong title={pathParts[pathParts.length - 1]}>{pathParts[pathParts.length - 1]}</strong></div>
-              <button type="button" className="media-context-link media-current-directory-process text-button" aria-label={`处理目录：${pathParts[pathParts.length - 1]}`} onClick={openCurrentDirectory}><AppIcon name="wrench" size={15} />处理目录</button>
+              <button type="button" className="media-context-link media-current-directory-process text-button" aria-label={root === "library" ? `重新刮削目录：${pathParts[pathParts.length - 1]}` : `处理目录：${pathParts[pathParts.length - 1]}`} onClick={openCurrentDirectory}><AppIcon name={root === "library" ? "refresh" : "wrench"} size={15} />{root === "library" ? "重新刮削此作品" : "处理目录"}</button>
             </div>}
             <section className="media-folder-index" aria-labelledby="media-folders-title">
               <header><h2 id="media-folders-title"><AppIcon className="section-title-icon" name="folder" size={18} />子目录</h2><span>{visibleDirectories.length}</span></header>

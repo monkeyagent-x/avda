@@ -819,3 +819,63 @@ export interface MetadataResult {
   independent_upstreams?: string[];
 }
 export interface FilePlan { version: string; transfer_mode?: "move" | "copy" | "direct_move"; source_directory?: string; source_root_path?: string; source_directory_path?: string; target_root_path?: string; target_directory: string; target_directory_path?: string; entries: {source: string; target: string; associated_video?: string; size: number; kind: "video" | "subtitle" | "attachment" | "image" | "generated_nfo"; conflict_action?: "skip" | "overwrite"}[]; images?: { role: string; target_base: string }[]; warnings?: string[]; blockers?: string[] }
+export interface RescrapeNFODiff {
+  target_path: string;
+  target_name: string;
+  existing_path?: string;
+  existing_name?: string;
+  status: "create" | "update" | "unchanged" | "skip";
+  before_content?: string;
+  after_content?: string;
+}
+export interface RescrapeImagePlan {
+  role: "poster" | "landscape" | string;
+  target_base: string;
+  planned_name?: string;
+  existing_path?: string;
+  existing_name?: string;
+  existing_size?: number;
+  source_url?: string;
+  status: "create" | "update" | "unavailable" | "skip";
+}
+export interface RescrapeMediaFile {
+  path: string;
+  name: string;
+  kind: "video" | "strm" | string;
+  size: number;
+  fingerprint: string;
+}
+export interface RescrapePlan {
+  version: string;
+  target_directory: string;
+  identity: string;
+  metadata_digest: string;
+  nfo_diff: RescrapeNFODiff;
+  images: RescrapeImagePlan[];
+  preserved_media: RescrapeMediaFile[];
+  warnings?: string[];
+  blockers?: string[];
+  metadata?: Record<string, unknown>;
+  metadata_result?: MetadataResult;
+}
+export interface RescrapeFileResult {
+  role: string;
+  status: "saved" | "unchanged" | "failed" | "skipped";
+  path?: string;
+  replaced_path?: string;
+  kept_path?: string;
+  size?: number;
+  sha256?: string;
+  reason?: string;
+}
+export interface RescrapeReceipt {
+  task_id: string;
+  plan_version: string;
+  target_directory: string;
+  metadata_digest: string;
+  partial?: boolean;
+  results: RescrapeFileResult[];
+  preserved_media: RescrapeMediaFile[];
+  warnings?: string[];
+  completed_at: string;
+}

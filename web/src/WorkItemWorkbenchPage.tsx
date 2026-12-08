@@ -14,12 +14,14 @@ import CachedExternalImage from "./CachedExternalImage";
 import JellyfinCover from "./JellyfinCover";
 import { AddToReleaseListButton } from "./AddToReleaseListButton";
 import { ActorExternalSearchLinks, ExternalSearchLinks, workNumberSearchTerm } from "./ExternalSearchLinks";
+import { LibraryRescrapePanel } from "./LibraryRescrapePanel";
 
 const statusLabels: Record<string, string> = {
   pending: "等待处理", running: "处理中", succeeded: "已完成", failed: "失败待处理", cancelled: "已中止", needs_review: "待确认",
 };
 const kindLabels: Record<string, string> = {
   "metadata.lookup": "元数据查询", "files.preview": "文件整理预览", "files.apply": "文件整理提交",
+  "library.rescrape_preview": "媒体库重新刮削预览", "library.rescrape_apply": "媒体库重新刮削提交",
   "subtitles.search": "字幕搜索", "subtitles.download": "字幕下载", "notion.upsert": "Notion 录入", "media_server.refresh": "媒体服务器核对",
   "javdb.remove_from_list": "JavDB 清单操作", "javdb.add_to_list": "JavDB 加入清单", "release_list.add": "加入 AVDA 清单", "release_list.remove": "从 AVDA 清单移除", "javlibrary.mark_owned": "JavLibrary 收藏操作", "javlibrary.add_to_wanted": "JavLibrary 加入想看",
 };
@@ -933,7 +935,15 @@ export default function WorkItemWorkbenchPage({ context: routeContext, loading, 
           {context.sourceId && <p className="work-item-source-id">来源记录 {context.sourceId}</p>}
         </div>
         <nav className="work-item-hero-actions" aria-label="作品操作">
-          <a className="work-item-action-primary" href={workLinks.files} aria-disabled={!identity || !context.path || !context.root?.startsWith("import") || !supportsMediaActions} onClick={(event) => { if (!identity || !context.path || !context.root?.startsWith("import") || !supportsMediaActions) event.preventDefault(); }}><AppIcon name="folder" size={18} /><span><strong>预览文件整理</strong><small>{context.path && context.root?.startsWith("import") && supportsMediaActions ? "核对配套文件与目标位置" : "需要导入目录中的视频或目录"}</small></span></a>
+          {context.root === "library" && context.path ? (
+            <a className="work-item-action-primary" href={workbenchHref({ ...context, operationId: undefined, focus: "metadata" })} onClick={(event) => {
+              event.preventDefault();
+              window.location.hash = workbenchHref({ ...context, operationId: undefined, focus: "metadata" });
+              window.setTimeout(() => document.getElementById("work-item-library-rescrape")?.scrollIntoView({ behavior: "smooth", block: "start" }), 40);
+            }}><AppIcon name="refresh" size={18} /><span><strong>重新刮削元数据</strong><small>重新查询并预览 NFO / 海报 / 横版图差异</small></span></a>
+          ) : (
+            <a className="work-item-action-primary" href={workLinks.files} aria-disabled={!identity || !context.path || !context.root?.startsWith("import") || !supportsMediaActions} onClick={(event) => { if (!identity || !context.path || !context.root?.startsWith("import") || !supportsMediaActions) event.preventDefault(); }}><AppIcon name="folder" size={18} /><span><strong>预览文件整理</strong><small>{context.path && context.root?.startsWith("import") && supportsMediaActions ? "核对配套文件与目标位置" : "需要导入目录中的视频或目录"}</small></span></a>
+          )}
           <a className="work-item-action-secondary" href={workLinks.metadata} aria-disabled={!identity} onClick={(event) => { if (!identity) event.preventDefault(); }}><AppIcon name="metadata" size={18} /><span><strong>查询元信息</strong><small>{identity ? "查看来源、演员与资料差异" : "先补充作品编号"}</small></span></a>
           <AddToReleaseListButton compact className="work-item-add-list-action" work={{ number: identity || undefined, title: displayTitle || context.title || identity || "未命名作品", date: context.releaseDate, cover_url: context.coverUrl, source: context.source, source_id: context.sourceId, source_url: context.sourceURL, source_path: context.path }} />
           <a className="work-item-action-secondary" href={workLinks.subtitle} aria-disabled={!identity || !supportsSubtitleSearch} onClick={(event) => { if (!identity || !supportsSubtitleSearch) event.preventDefault(); }}><AppIcon name="document" size={18} /><span><strong>查找字幕</strong><small>{supportsSubtitleSearch ? isPrimaryMedia(context.pathKind) ? "查看可用字幕并选择下载" : "已定位到本作品的主媒体文件" : "当前目录没有唯一匹配的主媒体文件"}</small></span></a>
@@ -953,6 +963,14 @@ export default function WorkItemWorkbenchPage({ context: routeContext, loading, 
             {activeFocus === "files" && actionComposer}
           </>}
           {(activeFocus === "overview" || activeFocus === "metadata") && <>
+            {context.root === "library" && context.path && workDirectoryPath(context) && (
+              <LibraryRescrapePanel
+                targetPath={workDirectoryPath(context)}
+                initialIdentity={identity}
+                workContextID={context.workId}
+                onCompleted={() => { setFileRefresh((value) => value + 1); onRefresh(); }}
+              />
+            )}
             {metadataSection}
             {activeFocus === "metadata" && actionComposer}
           </>}

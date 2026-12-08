@@ -18,6 +18,8 @@ const kindLabels: Record<string, string> = {
   "metadata.lookup": "元数据查询",
   "files.preview": "文件整理预览",
   "files.apply": "移动文件到媒体库",
+  "library.rescrape_preview": "媒体库重新刮削预览",
+  "library.rescrape_apply": "媒体库重新刮削提交",
   "media_server.refresh": "媒体服务器同步核对",
   "notion.upsert": "Notion 录入",
   "javdb.remove_from_list": "JavDB 清单移除",

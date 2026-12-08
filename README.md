@@ -6,6 +6,7 @@ AVDA 是一个个人媒体下载后整理与同步 Web 应用。后端使用 Go 
 
 - 按番号或标题在本地目录、JavDB、MetaTube、R18.dev、DMM、Jellyfin、Emby 和 Notion 中检索作品。
 - 生成只读文件整理计划，核对源目录与目标目录差异后再提交移动或覆盖。
+- 对媒体库中已整理好的作品目录重新刮削，预览 NFO、海报和横版图差异，确认后只更新元数据文件并保留视频和 STRM 原字节。
 - 编排多步骤工作流，组合元数据查询、文件整理、媒体服务器刷新、Notion 写入、SubtitleCat 字幕下载和 JavDB 清单移除。
 - 监控多个 aria2 JSON-RPC 实例进度，并通过完成钩子触发整理工作流。
 - 通过 `avda-mcp` 和内置 Skills 为智能体提供只读检索与运行状态查询。
@@ -50,7 +51,7 @@ cd web && npm run dev
 
 ### 使用预构建产物
 
-GitHub Releases 在每次发布 `v*` 标签时提供 `linux/amd64`、`linux/arm64`、`darwin/amd64` 和 `darwin/arm64` 压缩包，内含 `avda`、`avda-mcp` 和 `avda-skills` 二进制文件。容器镜像同时推送到 `ghcr.io/monkeyagent-x/avda`（标准版与 `-chromium` 变体）。
+GitHub Releases 在每次发布 `v*` 标签时提供 `linux/amd64` 与 `linux/arm64` 压缩包，内含 `avda`、`avda-mcp` 和 `avda-skills` 二进制文件。容器镜像同时推送到 `ghcr.io/monkeyagent-x/avda`（标准版与 `-chromium` 变体）。
 
 ## 验证
 

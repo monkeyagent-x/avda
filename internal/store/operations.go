@@ -492,7 +492,7 @@ func newOperationID() (string, error) {
 
 func validOperationKind(value string) bool {
 	switch value {
-	case "metadata.lookup", "files.preview", "files.apply", "subtitles.search", "subtitles.download", "notion.upsert", "media_server.refresh", "javdb.remove_from_list", "javdb.add_to_list", "javlibrary.mark_owned", "javlibrary.add_to_wanted", "release_list.add", "release_list.remove":
+	case "metadata.lookup", "files.preview", "files.apply", "library.rescrape_preview", "library.rescrape_apply", "subtitles.search", "subtitles.download", "notion.upsert", "media_server.refresh", "javdb.remove_from_list", "javdb.add_to_list", "javlibrary.mark_owned", "javlibrary.add_to_wanted", "release_list.add", "release_list.remove":
 		return true
 	default:
 		return false

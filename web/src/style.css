@@ -5929,3 +5929,43 @@ h2:has(.section-title-icon), h3:has(.section-title-icon) { display: flex; align-
 .work-item-jellyfin-shortcut { display: inline-flex; min-height: 28px; align-items: center; gap: 4px; color: #713b4f; font-size: 12px; text-decoration: underline; text-decoration-color: #c89daa; text-underline-offset: 3px; }
 .work-item-jellyfin-shortcut:hover { color: #512334; text-decoration-color: currentColor; }
 .work-item-jellyfin-shortcut:focus-visible { border-radius: 2px; outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.rescrape-form { display: grid; gap: 14px; margin-top: 10px; }
+.rescrape-form-row { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(220px, 1.4fr); gap: 12px; align-items: end; }
+.rescrape-target-path { display: block; padding: 9px 11px; border: 1px solid #d9d1cd; border-radius: 6px; background: #f5f2ef; color: #453a38; font-size: 12px; overflow-wrap: anywhere; }
+.rescrape-fieldset { margin: 0; padding: 0; border: 0; }
+.rescrape-fieldset legend { margin-bottom: 6px; color: #625e58; font-size: 12px; font-weight: 500; }
+.rescrape-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.rescrape-preview-box { margin-top: 16px; padding-top: 14px; border-top: 1px solid #dfd7d3; }
+.rescrape-diff-view { display: grid; gap: 14px; }
+.rescrape-meta-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; padding: 10px 12px; border: 1px solid #e4dcd8; background: #faf8f6; }
+.rescrape-meta-summary > div { display: grid; gap: 2px; min-width: 0; }
+.rescrape-meta-summary span { color: #625e58; font-size: 11px; }
+.rescrape-meta-summary code, .rescrape-meta-summary strong { font-size: 12px; overflow-wrap: anywhere; }
+.rescrape-nfo-card, .rescrape-art-card, .rescrape-preserved { display: grid; gap: 8px; padding: 12px; border: 1px solid #e2dad6; background: #fff; }
+.rescrape-nfo-card > header, .rescrape-art-card > header { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.rescrape-badge { padding: 2px 7px; border: 1px solid #d4ccc8; border-radius: 4px; font-size: 11px; color: #5b5450; background: #f6f3f0; }
+.rescrape-badge.status-update, .rescrape-badge.status-create { border-color: #c89daa; color: #7d3b50; background: #fff5f7; }
+.rescrape-badge.status-unavailable { border-color: #d6c59a; color: #78591b; background: #fdf8eb; }
+.rescrape-nfo-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.rescrape-nfo-columns > div { display: grid; gap: 4px; min-width: 0; }
+.rescrape-nfo-columns small { color: #625e58; font-size: 11px; }
+.rescrape-nfo-columns pre.nfo-source { max-height: 220px; overflow: auto; margin: 0; font-size: 11px; }
+.rescrape-art-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.rescrape-art-compare { display: grid; grid-template-columns: minmax(0, 1fr) 20px minmax(0, 1fr); align-items: center; gap: 8px; }
+.rescrape-art-slot { display: grid; gap: 5px; min-width: 0; }
+.rescrape-art-slot small { color: #625e58; font-size: 11px; overflow-wrap: anywhere; }
+.rescrape-art-arrow { text-align: center; color: #a34f68; }
+.rescrape-art-img { width: 100%; max-height: 200px; object-fit: contain; border: 1px solid #e6dfdc; border-radius: 2px; background: #faf8f6; }
+.rescrape-art-empty { display: grid; min-height: 92px; place-items: center; padding: 10px; border: 1px dashed #d8d0cc; color: #746d68; font-size: 12px; text-align: center; }
+.rescrape-preserved ul { display: grid; gap: 5px; margin: 0; padding: 0; list-style: none; }
+.rescrape-preserved li { display: flex; justify-content: space-between; gap: 10px; padding: 6px 8px; border-bottom: 1px solid #f0ebe8; font-size: 12px; }
+.rescrape-confirm-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; padding: 12px; border: 1px solid #d4a6b3; background: #fff5f7; }
+.rescrape-confirm-bar p { margin: 0; font-size: 12px; color: #54313d; }
+.rescrape-apply-status { display: grid; gap: 8px; margin-top: 14px; padding: 12px; border: 1px solid #d4d4cf; background: #fafaf8; }
+.rescrape-apply-status h3 { margin: 0; font-size: 15px; }
+.rescrape-apply-status.status-needs_review { border-color: #d6c59a; background: #fdf9ef; }
+.rescrape-apply-status.status-failed { border-color: #d7a69c; background: #fdf4f2; }
+@media (max-width: 800px) {
+  .rescrape-form-row, .rescrape-nfo-columns, .rescrape-art-grid { grid-template-columns: minmax(0, 1fr); }
+}

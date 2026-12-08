@@ -5,6 +5,7 @@ import { request, type Adapter, type Capabilities, type FilePlan, type MediaRoot
 import { operationHref, parseMediaFilename, workbenchHref, type WorkContext } from "./workContext";
 import { MetadataSourceLink } from "./MetadataSourceLink";
 import { FilePlanDiff } from "./FilePlanDiff";
+import { LibraryRescrapeDiffView, LibraryRescrapeReceiptView, parseRescrapePlan, parseRescrapeReceipt } from "./LibraryRescrapePanel";
 
 const statusLabel: Record<Operation["status"], string> = {
   pending: "等待处理",
@@ -19,6 +20,8 @@ const kindLabel: Record<string, string> = {
   "metadata.lookup": "元数据抓取",
   "files.preview": "文件夹整理预览",
   "files.apply": "移动文件到媒体库",
+  "library.rescrape_preview": "媒体库重新刮削预览",
+  "library.rescrape_apply": "媒体库重新刮削提交",
   "media_server.refresh": "媒体服务器同步核对",
   "notion.upsert": "Notion 录入 / 更新",
   "javdb.remove_from_list": "JavDB 清单移除",
@@ -127,6 +130,23 @@ function OperationResultView({ operation }: { operation: Operation }) {
       {!!result.warnings?.length && <p className="operation-result-note">{result.warnings.join("；")}</p>}
     </div>;
   }
+  if (operation.kind === "library.rescrape_preview") {
+    const rescrapePlan = parseRescrapePlan(operation.result);
+    if (!rescrapePlan) return <div className="operation-result-card"><h3>媒体库重新刮削预览</h3><p>预览结果无法识别，请重新生成。</p></div>;
+    return <div className="operation-result-card">
+      <h3>媒体库重新刮削预览</h3>
+      <p>以下为只读差异预览，确认后才会更新 NFO、海报或横版图。</p>
+      <LibraryRescrapeDiffView plan={rescrapePlan} />
+    </div>;
+  }
+  if (operation.kind === "library.rescrape_apply") {
+    const receipt = parseRescrapeReceipt(operation.result);
+    if (!receipt) return null;
+    return <div className="operation-result-card">
+      <h3>{receipt.partial ? "媒体库重新刮削部分完成" : "媒体库重新刮削已完成"}</h3>
+      <LibraryRescrapeReceiptView receipt={receipt} />
+    </div>;
+  }
   if (operation.kind === "files.preview") {
     const plan = filePlan(operation.result);
     if (!plan) return <div className="operation-result-card"><h3>整理预览</h3><p>预览结果无法识别，请重新生成。</p></div>;
@@ -220,10 +240,11 @@ export function OperationDetailPanel({ operation, events, loading, error, busy, 
   const active = operation.status === "pending" || operation.status === "running";
   const standaloneAttention = !operation.workflow_candidate_id && (operation.status === "needs_review" || operation.status === "failed");
   const plan = operation.kind === "files.preview" ? filePlan(operation.result) : null;
-  const hasApply = items.some((item) => item.kind === "files.apply" && item.group_id === operation.id);
+  const rescrapePlan = operation.kind === "library.rescrape_preview" ? parseRescrapePlan(operation.result) : null;
+  const hasApply = items.some((item) => (item.kind === "files.apply" || item.kind === "library.rescrape_apply") && item.group_id === operation.id);
   const retryable = !operation.workflow_candidate_id && (operation.kind === "javdb.add_to_list"
     ? retryableJavDBAdd(operation)
-    : operation.status === "failed" || operation.status === "needs_review" && (operation.kind === "files.preview" || operation.error_code === "notion_create_unknown"));
+    : operation.status === "failed" || operation.status === "needs_review" && (operation.kind === "files.preview" || operation.kind === "library.rescrape_preview" || operation.error_code === "notion_create_unknown"));
   const metadataResult = record(operation.result);
   const suggestedTitle = displayValue(record(metadataResult?.metadata)?.title);
   const title = kindLabel[operation.kind] || operation.kind;
@@ -265,8 +286,9 @@ export function OperationDetailPanel({ operation, events, loading, error, busy, 
           {loading && active && <p className="muted" role="status">正在刷新进度…</p>}
           <OperationResultView operation={operation} />
           {operation.status === "succeeded" && !operation.workflow_candidate_id && operation.kind === "files.preview" && plan && !plan.blockers?.length && !hasApply && <div className="operation-detail-next"><p>预览通过。确认后会将列出的来源文件移动到目标目录。</p><Button className="primary" disabled={busy} onClick={() => void onApply(operation.id, plan.version)}>确认并移动文件</Button></div>}
+          {operation.status === "succeeded" && !operation.workflow_candidate_id && operation.kind === "library.rescrape_preview" && rescrapePlan && !rescrapePlan.blockers?.length && !hasApply && <div className="operation-detail-next"><p>差异预览通过。确认后只更新选定的 NFO、海报或横版图，视频与 STRM 文件保持原字节不变。</p><Button className="primary" disabled={busy} onClick={() => void onApply(operation.id, rescrapePlan.version)}>确认并更新元数据文件</Button></div>}
           {operation.status === "succeeded" && !operation.workflow_candidate_id && operation.kind === "metadata.lookup" && <div className="operation-detail-next"><p>{suggestedTitle ? `已得到标题“${suggestedTitle}”，可以继续检查文件整理计划。` : "可以继续生成文件整理计划。"}</p><Button className="primary" onClick={() => onContinueWithMetadata(operation)}>继续预览文件整理</Button></div>}
-          {retryable && <div className="operation-detail-next"><Button disabled={busy} onClick={() => void onRetry(operation)}>{operation.kind === "metadata.lookup" ? "重新查询" : operation.kind === "files.preview" ? "重新生成预览" : operation.kind === "notion.upsert" ? "核对后恢复 Notion 操作" : operation.kind === "subtitles.download" ? "重试字幕下载" : operation.kind === "javdb.add_to_list" ? "核对后重试加入" : "恢复操作"}</Button></div>}
+          {retryable && <div className="operation-detail-next"><Button disabled={busy} onClick={() => void onRetry(operation)}>{operation.kind === "metadata.lookup" ? "重新查询" : operation.kind === "files.preview" || operation.kind === "library.rescrape_preview" ? "重新生成预览" : operation.kind === "notion.upsert" ? "核对后恢复 Notion 操作" : operation.kind === "subtitles.download" ? "重试字幕下载" : operation.kind === "javdb.add_to_list" ? "核对后重试加入" : "恢复操作"}</Button></div>}
         </div>
       </section>
       <aside className="operation-detail-side">
