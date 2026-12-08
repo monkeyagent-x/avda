@@ -2,9 +2,11 @@ package adapters
 
 import (
 	"avda/internal/metadata"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -146,5 +148,201 @@ func TestMetaTubeActorIdentityRequiresProfileDetails(t *testing.T) {
 	}
 	if _, err := adapter.LookupActorIdentities(context.Background(), "miru"); err == nil {
 		t.Fatal("actor lookup accepted search results without the alias profile")
+	}
+}
+
+func TestDMMPosterURLTransformationAndFallback(t *testing.T) {
+	cases := []struct {
+		name     string
+		coverURL string
+		thumbURL string
+		want     string
+	}{
+		{
+			name:     "ipx-535 pl.jpg to pl.webp",
+			coverURL: "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.jpg",
+			thumbURL: "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535ps.jpg",
+			want:     "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.webp",
+		},
+		{
+			name:     "ebod-526 awsimgsrc pl.jpg to pl.webp with query",
+			coverURL: " https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/ebod00526/ebod00526pl.jpg?v=1 ",
+			thumbURL: "https://pics.dmm.co.jp/digital/video/ebod00526/ebod00526ps.jpg",
+			want:     "https://awsimgsrc.dmm.co.jp/pics_dig/digital/video/ebod00526/ebod00526pl.webp?v=1",
+		},
+		{
+			name:     "already pl.webp",
+			coverURL: "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.webp",
+			thumbURL: "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535ps.jpg",
+			want:     "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.webp",
+		},
+		{
+			name:     "empty cover falls back to thumb",
+			coverURL: "",
+			thumbURL: " https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535ps.jpg ",
+			want:     "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535ps.jpg",
+		},
+		{
+			name:     "non-pl cover falls back to thumb",
+			coverURL: "https://pics.dmm.co.jp/mono/movie/adult/ipx535/ipx535pt.jpg",
+			thumbURL: "https://pics.dmm.co.jp/mono/movie/adult/ipx535/ipx535ps.jpg",
+			want:     "https://pics.dmm.co.jp/mono/movie/adult/ipx535/ipx535ps.jpg",
+		},
+		{
+			name:     "non-dmm host falls back to thumb",
+			coverURL: "https://evil.example/digital/video/ipx00535/ipx00535pl.jpg",
+			thumbURL: "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535ps.jpg",
+			want:     "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535ps.jpg",
+		},
+		{
+			name:     "http scheme falls back to thumb",
+			coverURL: "http://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.jpg",
+			thumbURL: "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535ps.jpg",
+			want:     "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535ps.jpg",
+		},
+		{
+			name:     "userinfo or fragment falls back to thumb",
+			coverURL: "https://user@pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.jpg#frag",
+			thumbURL: "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535ps.jpg",
+			want:     "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535ps.jpg",
+		},
+		{
+			name:     "thumb with pl.jpg transforms when cover empty",
+			coverURL: "",
+			thumbURL: "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.jpg",
+			want:     "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.webp",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := dmmPosterURL(tc.coverURL, tc.thumbURL); got != tc.want {
+				t.Fatalf("dmmPosterURL(%q, %q) = %q, want %q", tc.coverURL, tc.thumbURL, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestR18DevPosterURLPrefersHighResWithFallback(t *testing.T) {
+	cases := []struct {
+		name       string
+		coverURL   string
+		thumbURL   string
+		wantCover  string
+		wantPoster string
+	}{
+		{
+			name:       "prefers pl.webp from jacket_full_url",
+			coverURL:   "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.jpg",
+			thumbURL:   "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535ps.jpg",
+			wantCover:  "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.jpg",
+			wantPoster: "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.webp",
+		},
+		{
+			name:       "falls back to jacket_thumb_url",
+			coverURL:   "https://r18.dev/assets/ipx00535/cover.jpg",
+			thumbURL:   "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535ps.jpg",
+			wantCover:  "https://r18.dev/assets/ipx00535/cover.jpg",
+			wantPoster: "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535ps.jpg",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &http.Client{
+				Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					switch {
+					case strings.Contains(req.URL.Path, "dvd_id=ipx535"):
+						return jsonResponse(http.StatusOK, r18Movie{ContentID: "ipx00535", DVDID: "IPX-535"}), nil
+					case strings.Contains(req.URL.Path, "combined=ipx00535"):
+						return jsonResponse(http.StatusOK, r18Movie{
+							ContentID: "ipx00535",
+							DVDID:     "IPX-535",
+							TitleJA:   "fixture title",
+							CoverURL:  tc.coverURL,
+							PosterURL: tc.thumbURL,
+						}), nil
+					default:
+						return jsonResponse(http.StatusNotFound, map[string]string{}), nil
+					}
+				}),
+			}
+			cs, err := NewR18Dev(client).Lookup(context.Background(), metadata.MetadataQuery{MediaType: "jav", Number: "IPX-535"})
+			if err != nil || len(cs) != 1 {
+				t.Fatalf("R18Dev.Lookup = (%+v, %v)", cs, err)
+			}
+			if cs[0].Metadata.CoverURL != tc.wantCover || cs[0].Metadata.PosterURL != tc.wantPoster {
+				t.Fatalf("got CoverURL=%q PosterURL=%q, want CoverURL=%q PosterURL=%q",
+					cs[0].Metadata.CoverURL, cs[0].Metadata.PosterURL, tc.wantCover, tc.wantPoster)
+			}
+		})
+	}
+}
+
+func TestDMMPosterURLPrefersHighResWithFallback(t *testing.T) {
+	cases := []struct {
+		name       string
+		largeURL   string
+		mediumURL  string
+		wantCover  string
+		wantPoster string
+	}{
+		{
+			name:       "prefers pl.webp from packageImage.largeUrl",
+			largeURL:   "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.jpg",
+			mediumURL:  "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535ps.jpg",
+			wantCover:  "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.jpg",
+			wantPoster: "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535pl.webp",
+		},
+		{
+			name:       "falls back to packageImage.mediumUrl",
+			largeURL:   "",
+			mediumURL:  "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535ps.jpg",
+			wantCover:  "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535ps.jpg",
+			wantPoster: "https://pics.dmm.co.jp/digital/video/ipx00535/ipx00535ps.jpg",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &http.Client{
+				Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					switch req.URL.Hostname() {
+					case "www.dmm.co.jp":
+						htmlBody := `{"detailUrl":"https://video.dmm.co.jp/av/content/?id=ipx00535"}`
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Header:     http.Header{"Content-Type": []string{"text/html"}},
+							Body:       io.NopCloser(bytes.NewBufferString(htmlBody)),
+							Request:    req,
+						}, nil
+					case "api.video.dmm.co.jp":
+						return jsonResponse(http.StatusOK, map[string]any{
+							"data": map[string]any{
+								"ppvContent": map[string]any{
+									"title":             "fixture title",
+									"deliveryStartDate": "2020-09-12T00:00:00Z",
+									"duration":          7200,
+									"packageImage": map[string]string{
+										"largeUrl":  tc.largeURL,
+										"mediumUrl": tc.mediumURL,
+									},
+								},
+							},
+						}), nil
+					default:
+						return jsonResponse(http.StatusNotFound, map[string]string{}), nil
+					}
+				}),
+			}
+			cs, err := NewDMM(client).Lookup(context.Background(), metadata.MetadataQuery{MediaType: "jav", Number: "IPX-535"})
+			if err != nil || len(cs) != 1 {
+				t.Fatalf("DMM.Lookup = (%+v, %v)", cs, err)
+			}
+			if cs[0].Metadata.CoverURL != tc.wantCover || cs[0].Metadata.PosterURL != tc.wantPoster {
+				t.Fatalf("got CoverURL=%q PosterURL=%q, want CoverURL=%q PosterURL=%q",
+					cs[0].Metadata.CoverURL, cs[0].Metadata.PosterURL, tc.wantCover, tc.wantPoster)
+			}
+		})
 	}
 }

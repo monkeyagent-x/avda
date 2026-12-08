@@ -138,7 +138,7 @@ func (a *R18Dev) lookup(ctx context.Context, number string) ([]metadata.Candidat
 		Number: requested, Title: title, Description: strings.TrimSpace(movie.CommentEN),
 		ReleaseDate: strings.TrimSpace(movie.ReleaseDate), Runtime: movie.Runtime,
 		Maker: firstNonEmpty(movie.MakerJA, movie.MakerEN), Label: firstNonEmpty(movie.LabelJA, movie.LabelEN),
-		Series: firstNonEmpty(movie.SeriesJA, movie.SeriesEN), CoverURL: movie.CoverURL, PosterURL: movie.PosterURL,
+		Series: firstNonEmpty(movie.SeriesJA, movie.SeriesEN), CoverURL: movie.CoverURL, PosterURL: dmmPosterURL(movie.CoverURL, movie.PosterURL),
 	}
 	if len(movie.Director) > 0 {
 		value.Director = personName(movie.Director[0])

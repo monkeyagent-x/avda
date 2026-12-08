@@ -147,7 +147,7 @@ func (a *DMM) Lookup(ctx context.Context, q metadata.MetadataQuery) ([]metadata.
 		Number: requested, Title: strings.TrimSpace(detail.Title), Description: dmmPlainText(detail.Description),
 		ReleaseDate: normalizeDate(detail.DeliveryStartDate), Runtime: (detail.Duration + 30) / 60,
 		CoverURL:  firstNonEmpty(detail.PackageImageLarge(), detail.PackageImageMedium()),
-		PosterURL: detail.PackageImageMedium(), Rating: score,
+		PosterURL: dmmPosterURL(detail.PackageImageLarge(), detail.PackageImageMedium()), Rating: score,
 	}
 	if detail.Maker != nil {
 		value.Maker = strings.TrimSpace(detail.Maker.Name)
@@ -454,4 +454,38 @@ func dmmHighResolutionImage(raw string) string {
 		return ""
 	}
 	return strings.TrimSuffix(clean, "-"+match[1]+".jpg") + "jp-" + match[1] + ".jpg"
+}
+
+// dmmPosterURL prefers DMM's 590x800 vertical WebP poster derived from a
+// .../pl.jpg cover URL and falls back to thumbURL when unavailable.
+func dmmPosterURL(coverURL, thumbURL string) string {
+	if poster := dmmVerticalPosterFromCover(coverURL); poster != "" {
+		return poster
+	}
+	if poster := dmmVerticalPosterFromCover(thumbURL); poster != "" {
+		return poster
+	}
+	return strings.TrimSpace(thumbURL)
+}
+
+func dmmVerticalPosterFromCover(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.User != nil || u.Fragment != "" || !isDMMHost(u.Hostname()) {
+		return ""
+	}
+	lowerPath := strings.ToLower(u.Path)
+	switch {
+	case strings.HasSuffix(lowerPath, "pl.webp"):
+		return u.String()
+	case strings.HasSuffix(lowerPath, "pl.jpg"):
+		u.Path = u.Path[:len(u.Path)-len("pl.jpg")] + "pl.webp"
+		u.RawPath = ""
+		return u.String()
+	default:
+		return ""
+	}
 }
