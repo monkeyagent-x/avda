@@ -234,10 +234,6 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	ip := net.ParseIP(host)
-	if host != "localhost" && (ip == nil || !ip.IsLoopback()) && token == "" {
-		return errors.New("AVDA_ADMIN_TOKEN is required when listening beyond loopback")
-	}
 	fileConfig, err := runtimeconfig.FilesFromEnv()
 	if err != nil {
 		return err
@@ -247,6 +243,28 @@ func run() error {
 		return err
 	}
 	defer st.Close()
+	bootstrapUser := strings.TrimSpace(os.Getenv("AVDA_ADMIN_USERNAME"))
+	bootstrapPass := os.Getenv("AVDA_ADMIN_PASSWORD")
+	if bootstrapUser != "" || bootstrapPass != "" {
+		if bootstrapUser == "" || bootstrapPass == "" {
+			return errors.New("AVDA_ADMIN_USERNAME and AVDA_ADMIN_PASSWORD must both be set when bootstrapping an admin account")
+		}
+		created, err := st.EnsureBootstrapAdmin(bootstrapUser, bootstrapPass)
+		if err != nil {
+			return fmt.Errorf("bootstrap admin account: %w", err)
+		}
+		if created {
+			log.Printf("initialized admin account %q from environment", bootstrapUser)
+		}
+	}
+	hasAuthUsers, err := st.HasAuthUsers()
+	if err != nil {
+		return fmt.Errorf("check auth users: %w", err)
+	}
+	ip := net.ParseIP(host)
+	if host != "localhost" && (ip == nil || !ip.IsLoopback()) && token == "" && !hasAuthUsers {
+		return errors.New("AVDA_ADMIN_TOKEN or AVDA_ADMIN_USERNAME/AVDA_ADMIN_PASSWORD (or an initialized admin account) is required when listening beyond loopback")
+	}
 	appSettings, err := st.Settings()
 	if err != nil {
 		return fmt.Errorf("load application settings: %w", err)

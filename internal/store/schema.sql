@@ -307,3 +307,39 @@ CREATE INDEX IF NOT EXISTS operation_events_created ON operation_events(created_
 CREATE INDEX IF NOT EXISTS workflow_runs_recent ON workflow_runs(workflow_id,created_at DESC,id);
 CREATE INDEX IF NOT EXISTS workflow_candidates_run ON workflow_candidates(run_id,created_at,id);
 CREATE INDEX IF NOT EXISTS workflow_aria2_events_run ON workflow_aria2_events(run_id,status,path);
+CREATE TABLE IF NOT EXISTS auth_users (
+ id TEXT PRIMARY KEY,
+ username TEXT NOT NULL UNIQUE,
+ display_name TEXT NOT NULL DEFAULT '',
+ role TEXT NOT NULL DEFAULT 'admin' CHECK(role IN ('admin')),
+ password_hash TEXT NOT NULL,
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL,
+ last_login_at TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS auth_users_username_lower ON auth_users(LOWER(username));
+CREATE TABLE IF NOT EXISTS auth_sessions (
+ id TEXT PRIMARY KEY,
+ user_id TEXT NOT NULL REFERENCES auth_users(id) ON DELETE CASCADE,
+ token_hash TEXT NOT NULL UNIQUE,
+ user_agent TEXT NOT NULL DEFAULT '',
+ ip_address TEXT NOT NULL DEFAULT '',
+ created_at TEXT NOT NULL,
+ last_seen_at TEXT NOT NULL,
+ expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS auth_sessions_user ON auth_sessions(user_id, expires_at DESC);
+CREATE INDEX IF NOT EXISTS auth_sessions_expiry ON auth_sessions(expires_at);
+CREATE TABLE IF NOT EXISTS api_keys (
+ id TEXT PRIMARY KEY,
+ name TEXT NOT NULL,
+ key_prefix TEXT NOT NULL,
+ key_hash TEXT NOT NULL UNIQUE,
+ user_id TEXT NOT NULL DEFAULT '',
+ scopes_json TEXT NOT NULL DEFAULT '["*"]',
+ created_at TEXT NOT NULL,
+ last_used_at TEXT NOT NULL DEFAULT '',
+ expires_at TEXT NOT NULL DEFAULT '',
+ revoked_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS api_keys_active ON api_keys(revoked_at, created_at DESC);

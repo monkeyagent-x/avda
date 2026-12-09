@@ -770,11 +770,60 @@ function requestHeaders(init: HeadersInit | undefined, contentTypeWhenMissing: b
   return headers;
 }
 
+export interface AuthUser {
+  id: string;
+  username: string;
+  display_name: string;
+  role: string;
+  created_at: string;
+  updated_at: string;
+  last_login_at?: string;
+}
+
+export interface AuthSession {
+  id: string;
+  user_id: string;
+  user_agent: string;
+  ip_address: string;
+  created_at: string;
+  last_seen_at: string;
+  expires_at: string;
+  current?: boolean;
+}
+
+export interface APIKey {
+  id: string;
+  name: string;
+  key_prefix: string;
+  user_id?: string;
+  scopes: string[];
+  created_at: string;
+  last_used_at?: string;
+  expires_at?: string;
+  revoked_at?: string;
+}
+
+export interface CreatedAPIKey extends APIKey {
+  secret: string;
+}
+
+export interface AuthStatusResponse {
+  auth_required: boolean;
+  setup_required: boolean;
+  has_users: boolean;
+  legacy_token_configured: boolean;
+  authenticated: boolean;
+  auth_method: "session" | "api_key" | "admin_token" | "open" | "";
+  user?: AuthUser;
+  api_key?: APIKey;
+}
+
 export async function request<T>(
   path: string,
   options: RequestInit = {},
 ): Promise<T> {
   const response = await fetch(API_BASE + path, {
+    credentials: "same-origin",
     ...options,
     headers: requestHeaders(options.headers, true),
   });
@@ -791,6 +840,7 @@ export async function request<T>(
 export async function requestBlob(path: string, options: RequestInit = {}): Promise<Blob> {
   const headers = requestHeaders(options.headers, !!options.body);
   const response = await fetch(API_BASE + path, {
+    credentials: "same-origin",
     ...options,
     headers,
   });
@@ -806,6 +856,54 @@ export async function requestBlob(path: string, options: RequestInit = {}): Prom
   }
   return response.blob();
 }
+
+export const fetchAuthStatus = () => request<AuthStatusResponse>("/auth/status");
+
+export const setupAdminAccount = (input: {
+  username: string;
+  display_name?: string;
+  password: string;
+  admin_token?: string;
+}) => request<{ user: AuthUser; session: AuthSession }>("/auth/setup", {
+  method: "POST",
+  body: JSON.stringify(input),
+});
+
+export const loginWithPassword = (input: {
+  username: string;
+  password: string;
+  remember?: boolean;
+}) => request<{ user: AuthUser; session: AuthSession }>("/auth/login", {
+  method: "POST",
+  body: JSON.stringify(input),
+});
+
+export const logoutSession = () => request<{ ok: boolean }>("/auth/logout", { method: "POST" });
+
+export const changePassword = (input: {
+  current_password: string;
+  new_password: string;
+  revoke_other_sessions?: boolean;
+}) => request<{ ok: boolean }>("/auth/password", {
+  method: "POST",
+  body: JSON.stringify(input),
+});
+
+export const listAuthSessions = () => request<{ sessions: AuthSession[] }>("/auth/sessions");
+
+export const revokeAuthSession = (id: string) =>
+  request<{ ok: boolean }>(`/auth/sessions/${encodeURIComponent(id)}`, { method: "DELETE" });
+
+export const listAPIKeys = () => request<{ api_keys: APIKey[] }>("/auth/api-keys");
+
+export const createAPIKey = (input: { name: string; expires_in_days?: number }) =>
+  request<{ api_key: CreatedAPIKey }>("/auth/api-keys", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+
+export const revokeAPIKey = (id: string) =>
+  request<{ ok: boolean }>(`/auth/api-keys/${encodeURIComponent(id)}`, { method: "DELETE" });
 
 export interface Source { adapter: string; upstream?: string; upstream_id?: string; url?: string; manual?: boolean; locked?: boolean }
 export interface MetadataResult {

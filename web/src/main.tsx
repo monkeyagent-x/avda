@@ -6,9 +6,11 @@ import { createRoot } from "react-dom/client";
 import {
   request,
   requestBlob,
+  fetchAuthStatus,
+  logoutSession,
+  type AuthStatusResponse,
   type Capabilities,
   authToken,
-  isSafeAuthToken,
   type Adapter,
   type Settings,
   type DatabaseMaintenanceSettings,
@@ -35,8 +37,10 @@ import {
 } from "./api";
 import "./style.css";
 import { Toaster, toast } from "sonner";
+import { AuthGate } from "./AuthGate";
 import { JavDBBrowserLogin, type JavDBBrowserInput, type JavDBBrowserLoginStatus } from "./JavDBBrowserLogin";
 import { MediaServerSettingsPanel } from "./MediaServerSettingsPanel";
+import { SecurityAccountPanel } from "./SecurityAccountPanel";
 import { readWorkContext, workbenchHref, type WorkContext } from "./workContext";
 
 const NotionPage = lazy(() => import("./NotionPage"));
@@ -313,6 +317,9 @@ function SettingsPage({
   initialView,
   initialIntegrationDetail,
   settings,
+  authStatus,
+  onAuthChanged,
+  onLogout,
   javdbSession,
   javdbBrowserStatus,
   onSave,
@@ -329,6 +336,9 @@ function SettingsPage({
   initialView: "media" | "security" | "maintenance" | "integrations";
   initialIntegrationDetail: "overview" | "media_server" | "metatube" | "javlibrary" | "downloads" | "javdb";
   settings: Settings | null;
+  authStatus: AuthStatusResponse | null;
+  onAuthChanged: () => void;
+  onLogout: () => Promise<void>;
   javdbSession: JavDBSessionStatus | null;
   javdbBrowserStatus: JavDBBrowserLoginStatus;
   onSave: (value: Settings) => Promise<void>;
@@ -672,7 +682,7 @@ function SettingsPage({
       <header className="page-header flex items-start justify-between gap-6 max-[720px]:flex-col max-[720px]:gap-4">
         <div>
           <h1><AppIcon className="page-title-icon" name="settings" size={27} />设置</h1>
-          <p>设置保存后立即生效，无需重启服务。媒体规则随新操作保存；全局写入闸门只限制后续操作，不会自动触发写入。</p>
+          <p>设置保存后立即生效，无需重启服务。媒体规则随新操作保存；账号登录、API Key 与文件权限在「安全与账号」中管理。</p>
         </div>
       </header>
       <div className="settings-nav" role="tablist" aria-label="设置分类" onKeyDown={moveSettingsView}>
@@ -680,7 +690,7 @@ function SettingsPage({
           <AppIcon name="folder" size={19} /><span><strong>媒体与规则</strong><small>来源、目录和重试</small></span>
         </button>
         <button id="settings-tab-security" type="button" role="tab" aria-selected={settingsView === "security"} tabIndex={settingsView === "security" ? 0 : -1} aria-controls="settings-security" onClick={() => setSettingsView("security")}>
-          <AppIcon name="shield" size={19} /><span><strong>安全策略</strong><small>全局写入闸门与权限</small></span>
+          <AppIcon name="shield" size={19} /><span><strong>安全与账号</strong><small>登录会话、API Key 与权限</small></span>
         </button>
         <button id="settings-tab-maintenance" type="button" role="tab" aria-selected={settingsView === "maintenance"} tabIndex={settingsView === "maintenance" ? 0 : -1} aria-controls="settings-maintenance" onClick={() => setSettingsView("maintenance")}>
           <AppIcon name="database" size={19} /><span><strong>数据维护</strong><small>历史保留与数据库压缩</small></span>
@@ -898,7 +908,8 @@ function SettingsPage({
       </form>
       </div>
       <div id="settings-security" className="settings-view" role="tabpanel" aria-labelledby="settings-tab-security" tabIndex={0} hidden={settingsView !== "security"}>
-        <form className="settings-form" onSubmit={async (event) => {
+        <SecurityAccountPanel authStatus={authStatus} onAuthChanged={onAuthChanged} onLogout={onLogout} />
+        <form className="settings-form mt-6" onSubmit={async (event) => {
           event.preventDefault();
           setSaved(false);
           try {
@@ -1135,7 +1146,7 @@ function SettingsPage({
       </section> : <>
       <Button type="button" className="text-button integration-hub-back" onClick={backToIntegrationOverview}>← 返回服务与账号</Button>
       {integrationDetail === "media_server" && (integrationLoading ? <p role="status">正在读取媒体服务器设置…</p> : integrationConfig ? (
-        <MediaServerSettingsPanel config={integrationConfig} onSaved={(next) => {
+        <MediaServerSettingsPanel config={integrationConfig} libraryRoot={directories?.library_root} onSaved={(next) => {
           setIntegrationConfig(next);
           setSavedIntegrationConfig(next);
           setConnectionCheck(null);
@@ -1215,10 +1226,10 @@ function SettingsPage({
   );
 }
 function App() {
-  const [authRequired, setAuthRequired] = useState(() => !authToken());
-  const [tokenInput, setTokenInput] = useState("");
+  const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [authRequired, setAuthRequired] = useState(false);
   const [authInputError, setAuthInputError] = useState("");
-  const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authVersion, setAuthVersion] = useState(0);
   const [route, setRoute] = useState(() => {
     const incoming = location.hash.slice(1) || "/home";
@@ -1265,6 +1276,24 @@ function App() {
   const refreshRef = useRef<() => void>(() => {});
   const mobileSidebarRef = useRef<HTMLElement>(null);
   const mobileNavToggleRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    let active = true;
+    fetchAuthStatus()
+      .then((status) => {
+        if (!active) return;
+        setAuthStatus(status);
+        setAuthRequired(!status.authenticated);
+        if (status.authenticated) setAuthInputError("");
+      })
+      .catch(() => {
+        if (!active) return;
+        setAuthRequired(true);
+      })
+      .finally(() => {
+        if (active) setAuthChecked(true);
+      });
+    return () => { active = false; };
+  }, [authVersion]);
   useEffect(() => {
     const handler = () => setAuthRequired(true);
     window.addEventListener("avda:unauthorized", handler);
@@ -1328,6 +1357,7 @@ function App() {
     };
   }, []);
   useEffect(() => {
+    if (!authChecked || authRequired) return;
     const controller = new AbortController();
     let active = true;
     let inFlight = false;
@@ -1351,7 +1381,6 @@ function App() {
           ]);
           if (!active) return;
           setAuthRequired(false);
-          setAuthSubmitting(false);
           setOperations(operationData.items || []);
           setCapabilities(capabilityData);
           if (notionConfigResult.data) {
@@ -1376,7 +1405,6 @@ function App() {
         ]);
         if (!active) return;
         setAuthRequired(false);
-        setAuthSubmitting(false);
         setOperations(operationData.items || []);
         if (workbenchResult.data) {
           setWorkbench(workbenchResult.data);
@@ -1408,13 +1436,8 @@ function App() {
           if (status === 401) {
             const suppliedToken = authToken();
             sessionStorage.removeItem("avda_token");
-            setTokenInput("");
-            setAuthInputError(suppliedToken ? "访问令牌无效或已过期。请检查后重新输入。" : "");
-            setAuthSubmitting(false);
+            setAuthInputError(suppliedToken ? "访问令牌无效或已过期，请检查后重新输入。" : "");
             setAuthRequired(true);
-          } else if (authToken()) {
-            setAuthInputError("暂时无法连接服务，请检查服务器运行状态后重试。");
-            setAuthSubmitting(false);
           }
           setError(err instanceof Error ? err.message : "读取失败，请重试。");
         }
@@ -1438,12 +1461,12 @@ function App() {
       controller.abort();
       window.clearInterval(interval);
     };
-  }, [route, authVersion]);
+  }, [route, authVersion, authChecked, authRequired]);
   useEffect(() => {
-    refreshRef.current();
-  }, [route, authVersion, refreshKey]);
+    if (authChecked && !authRequired) refreshRef.current();
+  }, [route, authVersion, authChecked, authRequired, refreshKey]);
   useEffect(() => {
-    if (authToken()) return;
+    if (!authChecked || authRequired || authToken()) return;
     const stream = new EventSource(`${import.meta.env.BASE_URL}api/v1/events`);
     let refreshTimer: number | undefined;
     const invalidate = () => {
@@ -1464,7 +1487,13 @@ function App() {
       stream.close();
       window.clearTimeout(refreshTimer);
     };
-  }, [authVersion]);
+  }, [authVersion, authChecked, authRequired]);
+  const handleLogout = async () => {
+    try { await logoutSession(); } catch { /* ignore */ }
+    sessionStorage.removeItem("avda_token");
+    setAuthInputError("");
+    setAuthVersion((value) => value + 1);
+  };
   const performAction = async (operation: () => Promise<void>, successMessage = "操作已完成") => {
     if (actionBusy.current) return false;
     actionBusy.current = true;
@@ -1539,73 +1568,25 @@ function App() {
       return result.operation;
     }}
   />;
+  if (!authChecked) {
+    return <main className="auth-gate"><section className="loading page-loading" role="status" aria-live="polite">正在检查登录状态…</section></main>;
+  }
   if (authRequired) {
     return (
-      <main className="auth-gate" aria-labelledby="auth-gate-title">
-        <div className="auth-gate-layout">
-          <section className="auth-gate-story" aria-label="AVDA 媒体工作台">
-            <a className="auth-gate-brand" href="#/home" aria-label="AVDA">
-              <img src="/avda-cine-logo.png" alt="" />
-              <span>AVDA<small>日本媒体管理</small></span>
-            </a>
-            <div className="auth-gate-art" aria-hidden="true">
-              <span className="auth-gate-rule" />
-              <img src="/avda-cine-logo.png" alt="" />
-              <span className="auth-gate-art-caption">本地媒体 · 有序收藏</span>
-            </div>
-            <div className="auth-gate-intro">
-              <h1>你的媒体工作台</h1>
-              <p>检索作品、整理媒体目录，并查看个人媒体库。</p>
-            </div>
-            <div className="auth-gate-footnote"><span>AVDA</span><span>连接你自己的媒体服务</span></div>
-          </section>
-
-          <section className="auth-gate-panel" aria-labelledby="auth-gate-title">
-            <div className="auth-gate-panel-top"><span className="auth-gate-seal" aria-hidden="true">A</span><span>安全连接</span></div>
-            <h2 id="auth-gate-title">连接管理服务</h2>
-            <p className="auth-gate-description">输入此 AVDA 服务器配置的访问令牌，继续使用媒体工作台。</p>
-            <form
-              className="auth-gate-form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const token = tokenInput.trim();
-                if (!isSafeAuthToken(token)) {
-                  setAuthInputError("令牌需为纯英文、数字或符号，不能包含空格或换行。请从服务器配置中复制令牌值。 ");
-                  return;
-                }
-                setAuthInputError("");
-                setAuthSubmitting(true);
-                sessionStorage.setItem("avda_token", token);
-                setTokenInput("");
-                setAuthVersion((value) => value + 1);
-              }}
-            >
-              <label className="auth-gate-label" htmlFor="avda-access-token">访问令牌</label>
-              <Input
-                id="avda-access-token"
-                type="password"
-                autoComplete="off"
-                spellCheck={false}
-                required
-                aria-invalid={!!authInputError}
-                aria-describedby={authInputError ? "avda-token-error" : "avda-token-help"}
-                placeholder="粘贴服务器访问令牌"
-                value={tokenInput}
-                onChange={(e) => { setTokenInput(e.target.value); setAuthInputError(""); }}
-              />
-              {authInputError
-                ? <span className="auth-gate-error" id="avda-token-error" role="alert">{authInputError}</span>
-                : <span className="auth-gate-help" id="avda-token-help">令牌只保存在当前浏览器标签页中。</span>}
-              <Button type="submit" className="primary auth-gate-submit" disabled={!tokenInput.trim() || authSubmitting}>
-                {authSubmitting && <AppIcon className="auth-gate-spinner" name="refresh" aria-hidden="true" />}
-                {authSubmitting ? "正在连接" : "连接 AVDA"}
-              </Button>
-            </form>
-            <div className="auth-gate-note"><AppIcon name="shield" size={15} /><span>仅连接你自己的 AVDA 管理服务</span></div>
-          </section>
-        </div>
-        <footer className="auth-gate-footer"><span>AVDA · 日本媒体管理</span><span>个人媒体库 · 本地服务</span></footer>
-      </main>
+      <AuthGate
+        status={authStatus}
+        initialError={authInputError}
+        onAuthenticated={() => {
+          setAuthInputError("");
+          setAuthRequired(false);
+          setAuthVersion((value) => value + 1);
+        }}
+        onTokenSubmitted={(token) => {
+          sessionStorage.setItem("avda_token", token);
+          setAuthInputError("");
+          setAuthVersion((value) => value + 1);
+        }}
+      />
     );
   }
   return (
@@ -1676,7 +1657,17 @@ function App() {
           </div>
         </nav>
         <div className="sidebar-footer">
-          <div className="sidebar-scope">个人媒体库<span>本地服务器</span></div>
+          <div className="sidebar-scope flex items-center justify-between gap-2">
+            <div>
+              {authStatus?.user ? (authStatus.user.display_name || authStatus.user.username) : "个人媒体库"}
+              <span>{authStatus?.auth_method === "session" ? `@${authStatus.user?.username}` : authStatus?.auth_method === "open" ? "本机免登录" : "令牌连接"}</span>
+            </div>
+            {authStatus?.auth_required ? (
+              <Button type="button" className="text-button" onClick={() => void handleLogout()}>退出</Button>
+            ) : (
+              <a className="text-xs text-[#713b4f] underline underline-offset-2" href="#/settings/security">设置账号</a>
+            )}
+          </div>
           <div className="sidebar-live-row">
             <span className="connection-status" role="status" aria-live="polite">
               <span className={`connection-dot${error ? " offline" : ""}`} />
@@ -1748,6 +1739,9 @@ function App() {
               initialView={routePath === "/settings/security" ? "security" : routePath === "/settings/maintenance" ? "maintenance" : ["/settings/integrations", "/settings/services", "/settings/downloads", "/settings/javdb", "/settings/media-servers"].includes(routePath) ? "integrations" : "media"}
               initialIntegrationDetail={routePath === "/settings/downloads" ? "downloads" : routePath === "/settings/javdb" ? "javdb" : routePath === "/settings/media-servers" ? "media_server" : "overview"}
               settings={settings}
+              authStatus={authStatus}
+              onAuthChanged={() => setAuthVersion((value) => value + 1)}
+              onLogout={handleLogout}
               javdbSession={javdbSession}
               javdbBrowserStatus={javdbBrowserStatus}
               busy={busy}

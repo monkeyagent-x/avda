@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -118,6 +117,7 @@ type server struct {
 	integrationWriteMu           sync.Mutex
 	actorFilmographyMu           sync.Mutex
 	localSearchMu                sync.Mutex
+	loginLimiter                 *loginRateLimiter
 }
 
 func New(st *store.Store, opts Options) http.Handler {
@@ -129,7 +129,7 @@ func New(st *store.Store, opts Options) http.Handler {
 		providers.Register(javdb.NewCollectionProvider(opts.JavDB))
 	}
 	_ = st.RecoverInterruptedActorDirectoryAudits()
-	s := &server{store: st, opts: opts, collectionProviders: providers, operationSlots: make(chan struct{}, 4), operationCancels: make(map[string]context.CancelFunc), previewGrants: make(map[string]*previewStreamGrant), previewStreamSlots: make(chan struct{}, 4)}
+	s := &server{store: st, opts: opts, collectionProviders: providers, operationSlots: make(chan struct{}, 4), operationCancels: make(map[string]context.CancelFunc), previewGrants: make(map[string]*previewStreamGrant), previewStreamSlots: make(chan struct{}, 4), loginLimiter: newLoginRateLimiter()}
 	s.javdbCredentialStored.Store(opts.JavDBCredentialStored)
 	s.javdbCredentialRestoreFailed.Store(opts.JavDBCredentialRestoreFailed)
 	s.javdbBrowser = opts.JavDBBrowserSession
@@ -138,6 +138,17 @@ func New(st *store.Store, opts Options) http.Handler {
 	mux.HandleFunc("GET /api/v1/health", func(w http.ResponseWriter, r *http.Request) {
 		write(w, 200, map[string]any{"status": "ok"})
 	})
+	mux.HandleFunc("GET /api/v1/auth/status", s.authStatus)
+	mux.HandleFunc("POST /api/v1/auth/setup", s.authSetup)
+	mux.HandleFunc("POST /api/v1/auth/login", s.authLogin)
+	mux.HandleFunc("POST /api/v1/auth/logout", s.authLogout)
+	mux.HandleFunc("GET /api/v1/auth/me", s.authMe)
+	mux.HandleFunc("POST /api/v1/auth/password", s.authChangePassword)
+	mux.HandleFunc("GET /api/v1/auth/sessions", s.listAuthSessions)
+	mux.HandleFunc("DELETE /api/v1/auth/sessions/{id}", s.deleteAuthSession)
+	mux.HandleFunc("GET /api/v1/auth/api-keys", s.listAPIKeys)
+	mux.HandleFunc("POST /api/v1/auth/api-keys", s.createAPIKey)
+	mux.HandleFunc("DELETE /api/v1/auth/api-keys/{id}", s.revokeAPIKey)
 	mux.HandleFunc("GET /api/v1/operations", s.listOperations)
 	mux.HandleFunc("GET /api/v1/operations/{id}", s.operationDetail)
 	mux.HandleFunc("POST /api/v1/operations/{id}/cancel", s.cancelOperation)
@@ -285,14 +296,6 @@ func New(st *store.Store, opts Options) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			w.Header().Set("Cache-Control", "no-store")
-			if opts.AdminToken != "" && !(r.Method == http.MethodGet && s.isPreviewStreamPath(r.URL.Path)) {
-				authorization := r.Header.Get("Authorization")
-				provided := strings.TrimPrefix(authorization, "Bearer ")
-				if !strings.HasPrefix(authorization, "Bearer ") || subtle.ConstantTimeCompare([]byte(provided), []byte(opts.AdminToken)) != 1 {
-					fail(w, 401, "unauthorized", "需要管理凭证")
-					return
-				}
-			}
 			if r.Method != "GET" && r.Method != "HEAD" {
 				if origin := r.Header.Get("Origin"); origin != "" {
 					parsed, err := url.Parse(origin)
@@ -301,6 +304,22 @@ func New(st *store.Store, opts Options) http.Handler {
 						return
 					}
 				}
+			}
+			if !s.isPublicAPIPath(r) {
+				principal, authed, explicitRejected := s.resolvePrincipal(r)
+				if explicitRejected {
+					fail(w, 401, "unauthorized", "凭证无效或已过期")
+					return
+				}
+				if !authed {
+					authReq, _ := s.authRequired()
+					if authReq {
+						fail(w, 401, "unauthorized", "需要登录或提供有效凭证")
+						return
+					}
+					principal = authPrincipal{Method: "open"}
+				}
+				r = r.WithContext(context.WithValue(r.Context(), authPrincipalKey{}, principal))
 			}
 		}
 		mux.ServeHTTP(w, r)
