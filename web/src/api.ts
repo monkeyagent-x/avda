@@ -978,3 +978,42 @@ export interface RescrapeReceipt {
   warnings?: string[];
   completed_at: string;
 }
+
+export interface RescrapeBatchSummary {
+  preview_operation_id?: string;
+  total: number;
+  pending: number;
+  running: number;
+  succeeded: number;
+  needs_review: number;
+  failed: number;
+  skipped: number;
+  saved?: number;
+  unchanged?: number;
+}
+
+export interface RescrapeBatchItem {
+  id: number;
+  operation_id: string;
+  item_index: number;
+  target_path: string;
+  number: string;
+  status: "pending" | "running" | "succeeded" | "needs_review" | "failed" | "skipped";
+  plan_version?: string;
+  error_code?: string;
+  error_message?: string;
+  warnings?: string[];
+  blockers?: string[];
+  preview_result?: RescrapePlan;
+  apply_status?: string;
+  apply_error_code?: string;
+  apply_error_message?: string;
+  apply_result?: RescrapeReceipt;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BatchRescrapeSelectionState {
+  eligibleCount: number;
+  selectablePaths: string[];
+}

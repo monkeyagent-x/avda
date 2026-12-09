@@ -54,6 +54,44 @@ type OperationEvent struct {
 	Message     string `json:"message"`
 	CreatedAt   string `json:"created_at"`
 }
+
+// RescrapeBatchSummary holds compact per-batch counts stored on the parent
+// operation's progress_json / result_json without embedding all item plans.
+type RescrapeBatchSummary struct {
+	PreviewOperationID string `json:"preview_operation_id,omitempty"`
+	Total              int    `json:"total"`
+	Pending            int    `json:"pending"`
+	Running            int    `json:"running"`
+	Succeeded          int    `json:"succeeded"`
+	NeedsReview        int    `json:"needs_review"`
+	Failed             int    `json:"failed"`
+	Skipped            int    `json:"skipped"`
+	Saved              int    `json:"saved,omitempty"`
+	Unchanged          int    `json:"unchanged,omitempty"`
+}
+
+// RescrapeBatchItem stores the durable per-work progress, plan, and apply
+// receipt for one entry in a batch library rescrape operation.
+type RescrapeBatchItem struct {
+	ID                int64           `json:"id"`
+	OperationID       string          `json:"operation_id"`
+	ItemIndex         int             `json:"item_index"`
+	TargetPath        string          `json:"target_path"`
+	Number            string          `json:"number"`
+	Status            string          `json:"status"`
+	PlanVersion       string          `json:"plan_version,omitempty"`
+	ErrorCode         string          `json:"error_code,omitempty"`
+	ErrorMessage      string          `json:"error_message,omitempty"`
+	Warnings          []string        `json:"warnings,omitempty"`
+	Blockers          []string        `json:"blockers,omitempty"`
+	PreviewResult     json.RawMessage `json:"preview_result,omitempty"`
+	ApplyStatus       string          `json:"apply_status,omitempty"`
+	ApplyErrorCode    string          `json:"apply_error_code,omitempty"`
+	ApplyErrorMessage string          `json:"apply_error_message,omitempty"`
+	ApplyResult       json.RawMessage `json:"apply_result,omitempty"`
+	CreatedAt         string          `json:"created_at"`
+	UpdatedAt         string          `json:"updated_at"`
+}
 type Settings struct {
 	EnabledAdapters     []string                    `json:"enabled_adapters"`
 	DirectoryLayout     string                      `json:"directory_layout"`

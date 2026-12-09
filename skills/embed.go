@@ -9,4 +9,4 @@ import "embed"
 //go:embed avda-*/SKILL.md
 var Files embed.FS
 
-const Version = "0.1.3"
+const Version = "0.1.4"

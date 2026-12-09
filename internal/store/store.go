@@ -138,6 +138,25 @@ func Open(path string) (*Store, error) {
 	// Work interrupted during shutdown is retained for explicit review. Reads
 	// and writes from different operation types may have different retry rules.
 	interruptedAt := stamp()
+	if _, err = db.Exec(`UPDATE rescrape_batch_items
+		SET status=CASE WHEN status='running' THEN 'failed' ELSE status END,
+			error_code=CASE WHEN status='running' THEN 'interrupted' ELSE error_code END,
+			error_message=CASE WHEN status='running' THEN '服务重启时处理被中断' ELSE error_message END,
+			apply_status=CASE WHEN apply_status='running' THEN 'failed' ELSE apply_status END,
+			apply_error_code=CASE WHEN apply_status='running' THEN 'interrupted' ELSE apply_error_code END,
+			apply_error_message=CASE WHEN apply_status='running' THEN '服务重启时应用被中断' ELSE apply_error_message END,
+			updated_at=?
+		WHERE operation_id IN (SELECT id FROM operations WHERE kind IN ('library.rescrape_batch_preview','library.rescrape_batch_apply') AND status IN ('pending','running'))
+		  AND (status='running' OR apply_status='running')`, interruptedAt); err != nil {
+		s.Close()
+		return nil, err
+	}
+	if _, err = db.Exec(`UPDATE operations
+		SET status='needs_review',error_code='interrupted',error_message='服务重启时批量操作被中断；可重试未完成作品',updated_at=?
+		WHERE kind IN ('library.rescrape_batch_preview','library.rescrape_batch_apply') AND status IN ('pending','running')`, interruptedAt); err != nil {
+		s.Close()
+		return nil, err
+	}
 	if _, err = db.Exec("UPDATE operations SET status='failed',error_code='interrupted',error_message='服务重启时操作被中断；请核对后重新发起',updated_at=? WHERE status IN ('pending','running')", interruptedAt); err != nil {
 		s.Close()
 		return nil, err

@@ -67,7 +67,16 @@ func (s *server) operationDetail(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "operation_store_failed", "读取操作事件失败")
 		return
 	}
-	write(w, http.StatusOK, map[string]any{"operation": item, "events": events})
+	payload := map[string]any{"operation": item, "events": events}
+	if item.Kind == "library.rescrape_batch_preview" || item.Kind == "library.rescrape_batch_apply" {
+		batchItems, batchErr := s.store.ListRescrapeBatchItems(item.ID)
+		if batchErr != nil {
+			fail(w, http.StatusInternalServerError, "operation_store_failed", "读取批量操作明细失败")
+			return
+		}
+		payload["batch_items"] = batchItems
+	}
+	write(w, http.StatusOK, payload)
 }
 
 func (s *server) cancelOperation(w http.ResponseWriter, r *http.Request) {
@@ -354,8 +363,21 @@ func sameNames(a, b []string) bool {
 }
 
 func (s *server) createFileApplyOperation(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
-	decoder := json.NewDecoder(r.Body)
+	r.Body = http.MaxBytesReader(w, r.Body, 512<<10)
+	body, readErr := io.ReadAll(r.Body)
+	if readErr != nil {
+		fail(w, http.StatusBadRequest, "confirmation_required", "请确认提交并提供预览版本号")
+		return
+	}
+	if preview, err := s.store.GetOperation(r.PathValue("id")); err == nil && preview.Kind == "library.rescrape_batch_preview" {
+		s.createLibraryRescrapeBatchApplyOperation(w, r, preview, body)
+		return
+	}
+	if len(body) > 8<<10 {
+		fail(w, http.StatusBadRequest, "confirmation_required", "请确认提交并提供预览版本号")
+		return
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
 	var confirmation struct {
 		PlanVersion string `json:"plan_version"`
@@ -608,6 +630,25 @@ func (s *server) retryOperation(w http.ResponseWriter, r *http.Request) {
 		write(w, http.StatusAccepted, map[string]any{"operation": operation})
 		return
 	}
+	if previous.Kind == "library.rescrape_batch_preview" || previous.Kind == "library.rescrape_batch_apply" {
+		if previous.Kind == "library.rescrape_batch_preview" && s.opts.Metadata == nil {
+			fail(w, http.StatusServiceUnavailable, "metadata_unavailable", "元数据适配器不可用")
+			return
+		}
+		operation, retryErr := s.store.RetryRescrapeBatchOperation(previous.ID)
+		if retryErr != nil {
+			if errors.Is(retryErr, store.ErrOperationConflict) {
+				fail(w, http.StatusConflict, "operation_not_retryable", "没有可重试的未完成作品")
+			} else {
+				fail(w, http.StatusInternalServerError, "operation_store_failed", "无法保存批量重试操作")
+			}
+			return
+		}
+		go s.executeOperation(operation.ID, operation.Input)
+		w.Header().Set("Location", "/api/v1/operations/"+operation.ID)
+		write(w, http.StatusAccepted, map[string]any{"operation": operation})
+		return
+	}
 	if previous.Kind != "metadata.lookup" && previous.Kind != "files.preview" && previous.Kind != "library.rescrape_preview" || (previous.Kind == "metadata.lookup" || previous.Kind == "library.rescrape_preview") && s.opts.Metadata == nil {
 		fail(w, http.StatusConflict, "operation_not_retryable", "该操作类型暂不支持独立重试")
 		return
@@ -652,6 +693,10 @@ func (s *server) executeOperation(id string, input []byte) {
 		s.executeLibraryRescrapePreviewOperation(ctx, id, input)
 	case "library.rescrape_apply":
 		s.executeLibraryRescrapeApplyOperation(ctx, id, input)
+	case "library.rescrape_batch_preview":
+		s.executeLibraryRescrapeBatchPreviewOperation(ctx, id, input)
+	case "library.rescrape_batch_apply":
+		s.executeLibraryRescrapeBatchApplyOperation(ctx, id, input)
 	case "notion.upsert":
 		s.executeNotionUpsertOperation(ctx, id, input)
 	case "subtitles.download":

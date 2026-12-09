@@ -63,6 +63,28 @@ CREATE TABLE IF NOT EXISTS operation_events (
  message TEXT NOT NULL,
  created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS rescrape_batch_items (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ operation_id TEXT NOT NULL REFERENCES operations(id) ON DELETE CASCADE,
+ item_index INTEGER NOT NULL,
+ target_path TEXT NOT NULL,
+ number TEXT NOT NULL,
+ status TEXT NOT NULL,
+ plan_version TEXT NOT NULL DEFAULT '',
+ error_code TEXT NOT NULL DEFAULT '',
+ error_message TEXT NOT NULL DEFAULT '',
+ warnings_json TEXT NOT NULL DEFAULT '[]',
+ blockers_json TEXT NOT NULL DEFAULT '[]',
+ preview_result_json TEXT NOT NULL DEFAULT '',
+ apply_status TEXT NOT NULL DEFAULT '',
+ apply_error_code TEXT NOT NULL DEFAULT '',
+ apply_error_message TEXT NOT NULL DEFAULT '',
+ apply_result_json TEXT NOT NULL DEFAULT '',
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL,
+ UNIQUE(operation_id, item_index)
+);
+CREATE INDEX IF NOT EXISTS rescrape_batch_items_op ON rescrape_batch_items(operation_id, item_index);
 CREATE TABLE IF NOT EXISTS work_contexts (
  id TEXT PRIMARY KEY,
  context_key TEXT NOT NULL UNIQUE,

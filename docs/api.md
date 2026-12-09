@@ -49,7 +49,8 @@
 | `POST /api/v1/operations/metadata-lookup` | 创建持久化元数据查询操作 |
 | `POST /api/v1/operations/folder-preview` | 生成只读文件夹整理 diff 计划 |
 | `POST /api/v1/operations/library-rescrape-preview` | 对媒体库已整理作品目录生成 NFO、海报和横版图更新差异预览 |
-| `POST /api/v1/operations/{id}/apply` | 提交已确认的文件整理或媒体库重新刮削计划 |
+| `POST /api/v1/operations/library-rescrape-batch-preview` | 对多个媒体库已整理作品目录（最多 500 部，并发 1-3）异步生成批量重新刮削预览，进度与明细通过 `GET /api/v1/operations/{id}` 的 `batch_items` 返回 |
+| `POST /api/v1/operations/{id}/apply` | 提交已确认的文件整理、单部重新刮削或批量重新刮削计划（批量支持整批或显式选择成功项，幂等执行） |
 | `POST /api/v1/operations/subtitle-download` | 下载选定中文字幕到视频同目录 |
 | `POST /api/v1/operations/notion-upsert` | 创建或更新单条 Notion 记录 |
 | `POST /api/v1/subtitles/search` | 按番号搜索 SubtitleCat 中文字幕候选 |

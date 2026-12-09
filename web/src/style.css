@@ -5970,3 +5970,23 @@ h2:has(.section-title-icon), h3:has(.section-title-icon) { display: flex; align-
 @media (max-width: 800px) {
   .rescrape-form-row, .rescrape-nfo-columns, .rescrape-art-grid { grid-template-columns: minmax(0, 1fr); }
 }
+.media-batch-toolbar { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 0 12px; }
+.media-folder-row { display: flex; align-items: center; gap: 8px; }
+.media-folder-row .media-folder-open { flex: 1; min-width: 0; }
+.rescrape-batch-panel { margin-top: 20px; padding: 16px; border: 1px solid #dfd7d3; background: #fff; }
+.rescrape-batch-input-list { display: grid; gap: 8px; margin: 12px 0; padding: 0; list-style: none; max-height: 260px; overflow: auto; }
+.rescrape-batch-input-list li { display: grid; grid-template-columns: minmax(160px, 1.4fr) minmax(140px, 1fr); gap: 10px; align-items: center; }
+.rescrape-batch-input-list code { font-size: 12px; overflow-wrap: anywhere; }
+.rescrape-batch-summary { display: flex; flex-wrap: wrap; gap: 14px; padding: 10px 12px; margin: 10px 0; border: 1px solid #e4dcd8; background: #faf8f6; font-size: 13px; }
+.rescrape-batch-list { display: grid; gap: 10px; margin: 12px 0; padding: 0; list-style: none; }
+.rescrape-batch-item { border: 1px solid #e2dad6; background: #fff; padding: 10px 12px; }
+.rescrape-batch-item-row { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+.rescrape-batch-item-meta { flex: 1; min-width: 200px; display: grid; gap: 4px; }
+.rescrape-batch-item-meta code { font-size: 12px; color: #5b5450; overflow-wrap: anywhere; }
+.rescrape-batch-item-error { margin: 0; font-size: 12px; color: #9c2b2e; }
+.rescrape-batch-item-actions { display: flex; align-items: center; gap: 8px; }
+.rescrape-batch-item-detail { margin-top: 12px; padding-top: 12px; border-top: 1px solid #ece5e1; }
+.rescrape-badge.status-succeeded { border-color: #9ec5a8; color: #2d623b; background: #f2f9f4; }
+.rescrape-badge.status-failed { border-color: #d7a69c; color: #8c2d23; background: #fdf4f2; }
+.rescrape-badge.status-needs_review { border-color: #d6c59a; color: #78591b; background: #fdf8eb; }
+.rescrape-batch-stage { margin-top: 16px; padding-top: 14px; border-top: 1px solid #dfd7d3; }

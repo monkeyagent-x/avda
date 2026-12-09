@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { request, requestBlob, type Capabilities, type MediaDirectoryEntry, type MediaDirectoryListing, type MediaRoot, type NFOPreviewResponse, type STRMReferenceResponse } from "./api";
-import { Button, Input } from "./ui";
+import { Button, Checkbox, Input } from "./ui";
 import { AppIcon } from "./AppIcon";
 import PreviewDialog from "./PreviewDialog";
 import { transitionView } from "./motion";
 import { identityFromFilename, type WorkContext } from "./workContext";
+import { LibraryBatchRescrapePanel } from "./LibraryBatchRescrapePanel";
 
 const rootLabel = (root: MediaRoot, capabilities: Capabilities | null) => root === "library"
   ? "媒体库文件目录"
@@ -102,14 +103,22 @@ export default function MediaBrowserPage({ capabilities, onOpenWork, initialRoot
   const [nfoEvidence, setNfoEvidence] = useState<NFOPreviewResponse["evidence"]>();
   const [strmReference, setStrmReference] = useState<STRMReferenceResponse | null>(null);
   const [previewAttempt, setPreviewAttempt] = useState(0);
+  const [selectedDirs, setSelectedDirs] = useState<Record<string, boolean>>({});
+  const [batchPanelOpen, setBatchPanelOpen] = useState(false);
 
   useEffect(() => {
     setRootChoice(initialRoot || "import");
     setRelativePath(initialPath || "");
     setDirectoryQuery("");
+    setSelectedDirs({});
+    setBatchPanelOpen(false);
   }, [initialRoot, initialPath]);
 
-  useEffect(() => { setDirectoryQuery(""); }, [root, relativePath]);
+  useEffect(() => {
+    setDirectoryQuery("");
+    setSelectedDirs({});
+    setBatchPanelOpen(false);
+  }, [root, relativePath]);
 
   const openPath = (name: string, path: string, pathKind: MediaDirectoryEntry["kind"], focus?: WorkContext["focus"]) => {
     const parentParts = path.split("/").filter(Boolean).slice(0, -1);
@@ -187,6 +196,11 @@ export default function MediaBrowserPage({ capabilities, onOpenWork, initialRoot
   const visibleImages = visibleEntries.filter((entry) => entry.kind === "image");
   const visibleNfos = visibleEntries.filter((entry) => entry.kind === "nfo");
   const visibleOtherFiles = visibleEntries.filter((entry) => !["directory", "image", "nfo"].includes(entry.kind));
+  const selectedDirectoryEntries = root === "library" ? visibleDirectories.filter((entry) => selectedDirs[entry.path]) : [];
+  const selectedBatchItems = selectedDirectoryEntries.map((entry) => ({
+    target_path: entry.path,
+    number: entry.identity?.number || identityFromFilename(entry.name) || "",
+  }));
   const emptyDirectory = !!listing && listing.entries.length === 0;
   const noDirectoryMatches = !!listing && listing.entries.length > 0 && normalizedDirectoryQuery && visibleEntries.length === 0;
   const pathParts = relativePath.split("/").filter(Boolean);
@@ -269,9 +283,46 @@ export default function MediaBrowserPage({ capabilities, onOpenWork, initialRoot
               <button type="button" className="media-context-link media-current-directory-process text-button" aria-label={root === "library" ? `重新刮削目录：${pathParts[pathParts.length - 1]}` : `处理目录：${pathParts[pathParts.length - 1]}`} onClick={openCurrentDirectory}><AppIcon name={root === "library" ? "refresh" : "wrench"} size={15} />{root === "library" ? "重新刮削此作品" : "处理目录"}</button>
             </div>}
             <section className="media-folder-index" aria-labelledby="media-folders-title">
-              <header><h2 id="media-folders-title"><AppIcon className="section-title-icon" name="folder" size={18} />子目录</h2><span>{visibleDirectories.length}</span></header>
+              <header>
+                <h2 id="media-folders-title"><AppIcon className="section-title-icon" name="folder" size={18} />子目录</h2>
+                <span>{visibleDirectories.length}</span>
+              </header>
+              {root === "library" && visibleDirectories.length > 0 && (
+                <div className="media-batch-toolbar">
+                  <Button
+                    type="button"
+                    onClick={() => {
+                      const allSelected = visibleDirectories.every((entry) => selectedDirs[entry.path]);
+                      if (allSelected) {
+                        setSelectedDirs({});
+                      } else {
+                        const next: Record<string, boolean> = {};
+                        for (const entry of visibleDirectories) next[entry.path] = true;
+                        setSelectedDirs(next);
+                      }
+                    }}
+                  >
+                    {visibleDirectories.every((entry) => selectedDirs[entry.path]) ? "取消全选" : "全选本页目录"}
+                  </Button>
+                  <Button
+                    type="button"
+                    className="primary"
+                    disabled={selectedDirectoryEntries.length === 0}
+                    onClick={() => setBatchPanelOpen(true)}
+                  >
+                    批量重新刮削（{selectedDirectoryEntries.length}）
+                  </Button>
+                </div>
+              )}
               {visibleDirectories.length ? <ul>{visibleDirectories.map((entry) => <li key={entry.path}>
                 <div className="media-folder-row">
+                  {root === "library" && (
+                    <Checkbox
+                      checked={Boolean(selectedDirs[entry.path])}
+                      aria-label={`选择目录：${entry.name}`}
+                      onCheckedChange={(checked) => setSelectedDirs((current) => ({ ...current, [entry.path]: checked }))}
+                    />
+                  )}
                   <button type="button" className="media-folder-open text-button" aria-label={`打开目录：${entry.name}`} onClick={() => setRelativePath(entry.path)}><span>{entry.name}</span><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m4.25 2.5 3.5 3.5-3.5 3.5"/></svg></button>
                 </div>
               </li>)}</ul> : !emptyDirectory && <p>{normalizedDirectoryQuery ? "没有匹配的子目录。" : "此处没有子目录。"}</p>}
@@ -298,6 +349,13 @@ export default function MediaBrowserPage({ capabilities, onOpenWork, initialRoot
               {emptyDirectory && <p className="media-browser-state">当前目录没有子目录、图片、NFO 或其他文件。</p>}
             </div>
           </div>
+          {batchPanelOpen && selectedBatchItems.length > 0 && (
+            <LibraryBatchRescrapePanel
+              initialItems={selectedBatchItems}
+              onClose={() => setBatchPanelOpen(false)}
+              onApplied={() => setRefresh((value) => value + 1)}
+            />
+          )}
           </>}
         </>}
       </>}

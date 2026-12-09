@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { Button, Checkbox, Input, Select } from "./ui";
 import { AppIcon } from "./AppIcon";
-import { request, type Adapter, type Capabilities, type FilePlan, type MediaRoot, type MetadataResult, type Operation, type OperationEvent, type SubtitleDownloadInput, type SubtitleSearchResult } from "./api";
+import { request, type Adapter, type Capabilities, type FilePlan, type MediaRoot, type MetadataResult, type Operation, type OperationEvent, type RescrapeBatchItem, type SubtitleDownloadInput, type SubtitleSearchResult } from "./api";
 import { operationHref, parseMediaFilename, workbenchHref, type WorkContext } from "./workContext";
 import { MetadataSourceLink } from "./MetadataSourceLink";
 import { FilePlanDiff } from "./FilePlanDiff";
 import { LibraryRescrapeDiffView, LibraryRescrapeReceiptView, parseRescrapePlan, parseRescrapeReceipt } from "./LibraryRescrapePanel";
+import { LibraryBatchRescrapeResultView } from "./LibraryBatchRescrapePanel";
 
 const statusLabel: Record<Operation["status"], string> = {
   pending: "等待处理",
@@ -22,6 +23,8 @@ const kindLabel: Record<string, string> = {
   "files.apply": "移动文件到媒体库",
   "library.rescrape_preview": "媒体库重新刮削预览",
   "library.rescrape_apply": "媒体库重新刮削提交",
+  "library.rescrape_batch_preview": "批量重新刮削预览",
+  "library.rescrape_batch_apply": "批量重新刮削提交",
   "media_server.refresh": "媒体服务器同步核对",
   "notion.upsert": "Notion 录入 / 更新",
   "javdb.remove_from_list": "JavDB 清单移除",
@@ -236,13 +239,39 @@ export function OperationDetailPanel({ operation, events, loading, error, busy, 
   const [cancelError, setCancelError] = useState("");
   const [inboxBusy, setInboxBusy] = useState(false);
   const [inboxError, setInboxError] = useState("");
+  const [batchItems, setBatchItems] = useState<RescrapeBatchItem[]>([]);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [batchError, setBatchError] = useState("");
+  const isBatchOp = operation?.kind === "library.rescrape_batch_preview" || operation?.kind === "library.rescrape_batch_apply";
+
+  useEffect(() => {
+    if (!operation || !isBatchOp) {
+      setBatchItems([]);
+      return;
+    }
+    let active = true;
+    const loadBatch = () => {
+      void request<{ operation: Operation; batch_items?: RescrapeBatchItem[] }>(`/operations/${operation.id}`).then((detail) => {
+        if (active && Array.isArray(detail.batch_items)) {
+          setBatchItems(detail.batch_items);
+        }
+      }).catch(() => undefined);
+    };
+    loadBatch();
+    if (operation.status === "pending" || operation.status === "running") {
+      const timer = window.setInterval(loadBatch, 1200);
+      return () => { active = false; window.clearInterval(timer); };
+    }
+    return () => { active = false; };
+  }, [operation?.id, operation?.status, operation?.updated_at, isBatchOp]);
+
   if (!operation) return <main className={`operation-detail-page${modal ? " is-modal" : ""}`}>{!modal && <a href="#/activity?tab=operations" className="operation-detail-back">← 返回作品处理记录</a>}{modal && <button type="button" className="operation-modal-close" onClick={onClose} aria-label="关闭操作详情">×</button>}<div className="operation-detail-loading" role="status">{error || (loading ? "正在读取操作…" : "找不到这条操作记录。")}</div></main>;
   const active = operation.status === "pending" || operation.status === "running";
   const standaloneAttention = !operation.workflow_candidate_id && (operation.status === "needs_review" || operation.status === "failed");
   const plan = operation.kind === "files.preview" ? filePlan(operation.result) : null;
   const rescrapePlan = operation.kind === "library.rescrape_preview" ? parseRescrapePlan(operation.result) : null;
   const hasApply = items.some((item) => (item.kind === "files.apply" || item.kind === "library.rescrape_apply") && item.group_id === operation.id);
-  const retryable = !operation.workflow_candidate_id && (operation.kind === "javdb.add_to_list"
+  const retryable = !operation.workflow_candidate_id && !isBatchOp && (operation.kind === "javdb.add_to_list"
     ? retryableJavDBAdd(operation)
     : operation.status === "failed" || operation.status === "needs_review" && (operation.kind === "files.preview" || operation.kind === "library.rescrape_preview" || operation.error_code === "notion_create_unknown"));
   const metadataResult = record(operation.result);
@@ -284,7 +313,44 @@ export function OperationDetailPanel({ operation, events, loading, error, busy, 
           {operation.error_message && <p className="operation-detail-error" role="status">{operation.error_message}</p>}
           {operation.status === "cancelled" && <p className="operation-detail-caution">操作已停止。文件整理或外部写入可能已完成部分步骤，请检查对应目录或服务记录。</p>}
           {loading && active && <p className="muted" role="status">正在刷新进度…</p>}
-          <OperationResultView operation={operation} />
+          {isBatchOp ? (
+            <>
+              {batchError && <p className="operation-detail-error" role="alert">{batchError}</p>}
+              <LibraryBatchRescrapeResultView
+                operation={operation}
+                batchItems={batchItems}
+                busy={busy || batchBusy}
+                onApplySelected={operation.kind === "library.rescrape_batch_preview" ? async (selected) => {
+                  setBatchBusy(true);
+                  setBatchError("");
+                  try {
+                    const { operation: applyOp } = await request<{ operation: Operation }>(`/operations/${operation.id}/apply`, {
+                      method: "POST",
+                      body: JSON.stringify({ confirmed: true, items: selected }),
+                    });
+                    window.location.hash = `#/operations/${encodeURIComponent(applyOp.id)}`;
+                  } catch (err) {
+                    setBatchError(err instanceof Error ? err.message : "提交批量应用失败");
+                  } finally {
+                    setBatchBusy(false);
+                  }
+                } : undefined}
+                onRetry={async (op) => {
+                  setBatchBusy(true);
+                  setBatchError("");
+                  try {
+                    await onRetry(op);
+                  } catch (err) {
+                    setBatchError(err instanceof Error ? err.message : "重试未完成作品失败");
+                  } finally {
+                    setBatchBusy(false);
+                  }
+                }}
+              />
+            </>
+          ) : (
+            <OperationResultView operation={operation} />
+          )}
           {operation.status === "succeeded" && !operation.workflow_candidate_id && operation.kind === "files.preview" && plan && !plan.blockers?.length && !hasApply && <div className="operation-detail-next"><p>预览通过。确认后会将列出的来源文件移动到目标目录。</p><Button className="primary" disabled={busy} onClick={() => void onApply(operation.id, plan.version)}>确认并移动文件</Button></div>}
           {operation.status === "succeeded" && !operation.workflow_candidate_id && operation.kind === "library.rescrape_preview" && rescrapePlan && !rescrapePlan.blockers?.length && !hasApply && <div className="operation-detail-next"><p>差异预览通过。确认后只更新选定的 NFO、海报或横版图，视频与 STRM 文件保持原字节不变。</p><Button className="primary" disabled={busy} onClick={() => void onApply(operation.id, rescrapePlan.version)}>确认并更新元数据文件</Button></div>}
           {operation.status === "succeeded" && !operation.workflow_candidate_id && operation.kind === "metadata.lookup" && <div className="operation-detail-next"><p>{suggestedTitle ? `已得到标题“${suggestedTitle}”，可以继续检查文件整理计划。` : "可以继续生成文件整理计划。"}</p><Button className="primary" onClick={() => onContinueWithMetadata(operation)}>继续预览文件整理</Button></div>}

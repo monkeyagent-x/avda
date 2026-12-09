@@ -259,22 +259,23 @@ func (s *server) executeLibraryRescrapePreviewOperation(parent context.Context, 
 		_ = s.store.FinishOperation(id, "failed", "invalid_input", "重新刮削参数无法读取", nil)
 		return
 	}
+	status, code, message, _, encoded := s.runLibraryRescrapePreviewItem(parent, s.currentFileConfig(), input)
+	_ = s.store.FinishOperation(id, status, code, message, encoded)
+}
+
+func (s *server) runLibraryRescrapePreviewItem(parent context.Context, cfg files.Config, input libraryRescrapePreviewInput) (string, string, string, files.RescrapePlan, json.RawMessage) {
 	if input.Root != "library" {
-		_ = s.store.FinishOperation(id, "failed", "non_library_path", "只允许对媒体库目录中的已整理作品执行重新刮削", nil)
-		return
+		return "failed", "non_library_path", "只允许对媒体库目录中的已整理作品执行重新刮削", files.RescrapePlan{}, nil
 	}
 	if s.opts.Metadata == nil {
-		_ = s.store.FinishOperation(id, "failed", "metadata_unavailable", "元数据适配器不可用", nil)
-		return
+		return "failed", "metadata_unavailable", "元数据适配器不可用", files.RescrapePlan{}, nil
 	}
-	cfg := s.currentFileConfig()
 	if _, dirErr := files.ValidateLibraryWorkDir(cfg, input.TargetPath); dirErr != nil {
 		code := "non_library_path"
 		if errors.Is(dirErr, files.ErrLibraryDirNotFound) {
 			code = "library_directory_not_found"
 		}
-		_ = s.store.FinishOperation(id, "failed", code, dirErr.Error(), nil)
-		return
+		return "failed", code, dirErr.Error(), files.RescrapePlan{}, nil
 	}
 
 	ctx, cancel := context.WithTimeout(parent, 45*time.Second)
@@ -307,8 +308,7 @@ func (s *server) executeLibraryRescrapePreviewOperation(parent context.Context, 
 				message = failure.Error.Message
 			}
 		}
-		_ = s.store.FinishOperation(id, "failed", code, message, rawMetadata)
-		return
+		return "failed", code, message, files.RescrapePlan{}, rawMetadata
 	}
 
 	var parsed struct {
@@ -316,8 +316,7 @@ func (s *server) executeLibraryRescrapePreviewOperation(parent context.Context, 
 		NeedsReview bool              `json:"needs_review"`
 	}
 	if err := json.Unmarshal(rawMetadata, &parsed); err != nil {
-		_ = s.store.FinishOperation(id, "failed", "lookup_failed", "元数据响应无法解析", rawMetadata)
-		return
+		return "failed", "lookup_failed", "元数据响应无法解析", files.RescrapePlan{}, rawMetadata
 	}
 
 	plan, planErr := files.BuildLibraryRescrapePlan(ctx, cfg, input.Options, parsed.Metadata)
@@ -331,8 +330,7 @@ func (s *server) executeLibraryRescrapePreviewOperation(parent context.Context, 
 		case ctx.Err() != nil:
 			code = "cancelled"
 		}
-		_ = s.store.FinishOperation(id, "failed", code, planErr.Error(), nil)
-		return
+		return "failed", code, planErr.Error(), files.RescrapePlan{}, nil
 	}
 	if parsed.NeedsReview {
 		plan.Warnings = append(plan.Warnings, "不同元数据来源之间存在字段差异；请核对下方的 NFO 与图片预览后再决定是否提交。")
@@ -344,14 +342,13 @@ func (s *server) executeLibraryRescrapePreviewOperation(parent context.Context, 
 		MetadataResult: rawMetadata,
 	})
 	if err != nil {
-		_ = s.store.FinishOperation(id, "failed", "result_encode_failed", "无法保存重新刮削预览结果", nil)
-		return
+		return "failed", "result_encode_failed", "无法保存重新刮削预览结果", files.RescrapePlan{}, nil
 	}
 	status, code, message := "succeeded", "", ""
 	if len(plan.Blockers) > 0 {
 		status, code, message = "needs_review", "plan_blocked", "重新刮削预览存在阻断项，请检查目标目录"
 	}
-	_ = s.store.FinishOperation(id, status, code, message, encoded)
+	return status, code, message, plan, encoded
 }
 
 func (s *server) executeLibraryRescrapeApplyOperation(parent context.Context, id string, inputJSON []byte) {

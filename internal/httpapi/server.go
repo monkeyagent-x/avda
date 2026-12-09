@@ -161,6 +161,7 @@ func New(st *store.Store, opts Options) http.Handler {
 	mux.HandleFunc("POST /api/v1/operations/subtitle-download", s.createSubtitleDownloadOperation)
 	mux.HandleFunc("POST /api/v1/operations/folder-preview", s.createFolderPreviewOperation)
 	mux.HandleFunc("POST /api/v1/operations/library-rescrape-preview", s.createLibraryRescrapePreviewOperation)
+	mux.HandleFunc("POST /api/v1/operations/library-rescrape-batch-preview", s.createLibraryRescrapeBatchPreviewOperation)
 	mux.HandleFunc("POST /api/v1/operations/{id}/apply", s.createFileApplyOperation)
 	mux.HandleFunc("POST /api/v1/operations/notion-upsert", s.createNotionUpsertOperation)
 	mux.HandleFunc("GET /api/v1/workflows", s.listWorkflows)

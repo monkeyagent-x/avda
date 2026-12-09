@@ -22,6 +22,7 @@ const statusLabels: Record<string, string> = {
 const kindLabels: Record<string, string> = {
   "metadata.lookup": "元数据查询", "files.preview": "文件整理预览", "files.apply": "文件整理提交",
   "library.rescrape_preview": "媒体库重新刮削预览", "library.rescrape_apply": "媒体库重新刮削提交",
+  "library.rescrape_batch_preview": "批量重新刮削预览", "library.rescrape_batch_apply": "批量重新刮削提交",
   "subtitles.search": "字幕搜索", "subtitles.download": "字幕下载", "notion.upsert": "Notion 录入", "media_server.refresh": "媒体服务器核对",
   "javdb.remove_from_list": "JavDB 清单操作", "javdb.add_to_list": "JavDB 加入清单", "release_list.add": "加入 AVDA 清单", "release_list.remove": "从 AVDA 清单移除", "javlibrary.mark_owned": "JavLibrary 收藏操作", "javlibrary.add_to_wanted": "JavLibrary 加入想看",
 };

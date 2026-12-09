@@ -1553,7 +1553,7 @@ function App() {
           method: "POST",
           ...(operation.error_code === "notion_create_unknown" ? { body: JSON.stringify({ confirm_notion_create_absent: true }) } : {}),
         });
-      }, operation.kind === "files.apply" ? "已提交文件整理恢复" : operation.kind === "files.preview" ? "已重新生成整理预览" : operation.kind === "library.rescrape_preview" ? "已重新生成媒体库重新刮削预览" : operation.kind === "library.rescrape_apply" ? "已重新提交媒体库重新刮削" : operation.kind === "notion.upsert" ? "已重新提交 Notion 录入" : operation.kind === "subtitles.download" ? "已重新提交字幕下载" : operation.kind === "javdb.add_to_list" ? "已重新提交 JavDB 加入清单" : "已重新提交元数据查询");
+      }, operation.kind === "files.apply" ? "已提交文件整理恢复" : operation.kind === "files.preview" ? "已重新生成整理预览" : operation.kind === "library.rescrape_preview" ? "已重新生成媒体库重新刮削预览" : operation.kind === "library.rescrape_apply" ? "已重新提交媒体库重新刮削" : operation.kind === "library.rescrape_batch_preview" ? "已重新发起批量重新刮削预览" : operation.kind === "library.rescrape_batch_apply" ? "已重新发起批量重新刮削应用" : operation.kind === "notion.upsert" ? "已重新提交 Notion 录入" : operation.kind === "subtitles.download" ? "已重新提交字幕下载" : operation.kind === "javdb.add_to_list" ? "已重新提交 JavDB 加入清单" : "已重新提交元数据查询");
     }}
     onLoadDetail={(id) => request<{ operation: Operation; events: import("./api").OperationEvent[] }>(`/operations/${encodeURIComponent(id)}`)}
     onCancel={async (id) => {
