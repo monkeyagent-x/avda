@@ -229,19 +229,20 @@ func TestJavDBBrowserPreferenceFailureDoesNotTakeOverSession(t *testing.T) {
 	}
 	browser := &fakeInteractiveBrowser{}
 	h := New(st, Options{
-		JavDB: manager,
+		AdminToken: "test-secret",
+		JavDB:      manager,
 		JavDBBrowserFactory: func(context.Context) (javdb.InteractiveBrowserSession, error) {
 			return browser, nil
 		},
 	})
-	started := localJavDBRequest(h, http.MethodPost, "/api/v1/integrations/javdb/browser/start", "")
+	started := localJavDBRequestWithToken(h, http.MethodPost, "/api/v1/integrations/javdb/browser/start", "", "test-secret")
 	if started.Code != http.StatusOK {
 		t.Fatalf("browser start status=%d body=%s", started.Code, started.Body.String())
 	}
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}
-	completed := localJavDBRequest(h, http.MethodPost, "/api/v1/integrations/javdb/browser/complete", "")
+	completed := localJavDBRequestWithToken(h, http.MethodPost, "/api/v1/integrations/javdb/browser/complete", "", "test-secret")
 	if completed.Code != http.StatusInternalServerError || browser.closed.Load() || manager.Status().Configured || browser.requests.Load() != 1 {
 		t.Fatalf("failed mode persistence must leave the candidate available and current session unchanged: status=%d closed=%t session=%#v requests=%d body=%s", completed.Code, browser.closed.Load(), manager.Status(), browser.requests.Load(), completed.Body.String())
 	}
@@ -386,9 +387,16 @@ func trustedProxyJavDBRequest(h http.Handler, method, path, body string) *httpte
 }
 
 func localJavDBRequest(h http.Handler, method, path, body string) *httptest.ResponseRecorder {
+	return localJavDBRequestWithToken(h, method, path, body, "")
+}
+
+func localJavDBRequestWithToken(h http.Handler, method, path, body, token string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(method, path, strings.NewReader(body))
 	request.RemoteAddr = "127.0.0.1:43100"
 	request.Host = "127.0.0.1:8787"
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
 	response := httptest.NewRecorder()
 	h.ServeHTTP(response, request)
 	return response
