@@ -203,7 +203,7 @@ func (s *server) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 func (s *server) authStatus(w http.ResponseWriter, r *http.Request) {
 	authRequired, hasUsers := s.authRequired()
 	principal, authed, _ := s.resolvePrincipal(r)
-	if !authed && !authRequired {
+	if !authed && !authRequired && hasUsers {
 		principal = authPrincipal{Method: "open"}
 		authed = true
 	}

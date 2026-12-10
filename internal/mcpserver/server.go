@@ -48,7 +48,7 @@ func New(api *API) (*Server, error) {
 }
 
 func (s *Server) MCP() *mcp.Server {
-	server := mcp.NewServer(&mcp.Implementation{Name: "avda", Title: "AVDA media library", Version: "0.1.4"}, &mcp.ServerOptions{
+	server := mcp.NewServer(&mcp.Implementation{Name: "avda", Title: "AVDA media library", Version: "0.1.5"}, &mcp.ServerOptions{
 		Instructions: "AVDA tools in this release are read-only. Search results remain separated by source; never infer identity from title similarity. AVDA file organization and third-party writes require review in the AVDA application. Do not request credentials or expose private paths.",
 	})
 	mcp.AddTool(server, &mcp.Tool{

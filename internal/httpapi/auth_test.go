@@ -47,7 +47,7 @@ func TestAuthSetupSessionPasswordAndAPIKeys(t *testing.T) {
 	defer st.Close()
 	handler := New(st, Options{})
 
-	// 1. Open mode before any user is created.
+	// 1. Empty database must require first-run setup and must not report authenticated=true.
 	rec := doJSONRequest(t, handler, http.MethodGet, "/api/v1/auth/status", nil, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
@@ -55,14 +55,15 @@ func TestAuthSetupSessionPasswordAndAPIKeys(t *testing.T) {
 	var statusResp struct {
 		AuthRequired  bool   `json:"auth_required"`
 		SetupRequired bool   `json:"setup_required"`
+		HasUsers      bool   `json:"has_users"`
 		Authenticated bool   `json:"authenticated"`
 		AuthMethod    string `json:"auth_method"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &statusResp); err != nil {
 		t.Fatalf("unmarshal status: %v", err)
 	}
-	if statusResp.AuthRequired || !statusResp.SetupRequired || !statusResp.Authenticated || statusResp.AuthMethod != "open" {
-		t.Fatalf("unexpected open mode status: %+v", statusResp)
+	if statusResp.AuthRequired || !statusResp.SetupRequired || statusResp.HasUsers || statusResp.Authenticated {
+		t.Fatalf("unexpected uninitialized auth status: %+v", statusResp)
 	}
 
 	// 2. First-run setup creates admin and sets HttpOnly session cookie.
@@ -82,6 +83,18 @@ func TestAuthSetupSessionPasswordAndAPIKeys(t *testing.T) {
 	}
 	if sessionCookie == nil || !sessionCookie.HttpOnly {
 		t.Fatalf("expected HttpOnly session cookie, got %+v", sessionCookie)
+	}
+
+	// After setup, /api/v1/auth/status must clear setup_required and authenticate the session.
+	rec = doJSONRequest(t, handler, http.MethodGet, "/api/v1/auth/status", nil, nil, sessionCookie)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("post-setup status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &statusResp); err != nil {
+		t.Fatalf("unmarshal post-setup status: %v", err)
+	}
+	if !statusResp.AuthRequired || statusResp.SetupRequired || !statusResp.HasUsers || !statusResp.Authenticated || statusResp.AuthMethod != "session" {
+		t.Fatalf("unexpected post-setup auth status: %+v", statusResp)
 	}
 
 	// Second setup must be rejected.

@@ -38,6 +38,7 @@ import {
 import "./style.css";
 import { Toaster, toast } from "sonner";
 import { AuthGate } from "./AuthGate";
+import { isAuthGateRequired, shouldShowAuthGate } from "./authGateState";
 import { JavDBBrowserLogin, type JavDBBrowserInput, type JavDBBrowserLoginStatus } from "./JavDBBrowserLogin";
 import { MediaServerSettingsPanel } from "./MediaServerSettingsPanel";
 import { SecurityAccountPanel } from "./SecurityAccountPanel";
@@ -1282,8 +1283,8 @@ function App() {
       .then((status) => {
         if (!active) return;
         setAuthStatus(status);
-        setAuthRequired(!status.authenticated);
-        if (status.authenticated) setAuthInputError("");
+        setAuthRequired(isAuthGateRequired(status));
+        if (status.authenticated && !status.setup_required) setAuthInputError("");
       })
       .catch(() => {
         if (!active) return;
@@ -1571,13 +1572,14 @@ function App() {
   if (!authChecked) {
     return <main className="auth-gate"><section className="loading page-loading" role="status" aria-live="polite">正在检查登录状态…</section></main>;
   }
-  if (authRequired) {
+  if (shouldShowAuthGate(authStatus, authRequired)) {
     return (
       <AuthGate
         status={authStatus}
         initialError={authInputError}
         onAuthenticated={() => {
           setAuthInputError("");
+          setAuthStatus((current) => current ? { ...current, setup_required: false, has_users: true, authenticated: true } : current);
           setAuthRequired(false);
           setAuthVersion((value) => value + 1);
         }}
