@@ -92,6 +92,11 @@ type RescrapeBatchItem struct {
 	CreatedAt         string          `json:"created_at"`
 	UpdatedAt         string          `json:"updated_at"`
 }
+
+func IsEmbyDirectoryOutput(nfo, poster, cover string) bool {
+	return nfo == "movie.nfo" && poster == "poster" && cover == "fanart"
+}
+
 type Settings struct {
 	EnabledAdapters     []string                    `json:"enabled_adapters"`
 	DirectoryLayout     string                      `json:"directory_layout"`

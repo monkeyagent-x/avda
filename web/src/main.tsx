@@ -765,6 +765,16 @@ function SettingsPage({
           <div className="mt-5 border-t border-[#e7e4dd] pt-4">
             <h3>输出命名</h3>
             <p className="footnote">模板保存后立即用于新预览和新任务；已创建任务保留设置快照。文件夹和媒体文件名可用 &lt;ID&gt;、&lt;TITLE&gt;、&lt;STUDIO&gt;、&lt;YEAR&gt;、&lt;ACTRESS&gt;、&lt;ACTRESSES&gt;、&lt;ACTORNAME&gt;、&lt;RELEASEDATE&gt;、&lt;RELEASEDATE:YYYY-MM-DD&gt;、&lt;PART&gt;、&lt;PART:2&gt;；多盘文件可用 &lt;IF:MULTIPART&gt;…&lt;/IF&gt;。NFO 文件名使用 &lt;ID&gt; 模板，默认生成 MIDA-686.nfo 这样的标准化番号文件名；截图模板可用 &lt;INDEX&gt; 或 &lt;INDEX:2&gt;。</p>
+            <div className="mt-3">
+              <Button type="button" disabled={busy} onClick={() => {
+                setDraft((current) => current ? {
+                  ...current,
+                  processing: { ...current.processing, nfo_filename: "movie.nfo", poster_filename: "poster", cover_filename: "fanart" },
+                } : current);
+                setSaved(false);
+              }}>套用 Emby 单作品目录预设</Button>
+              <p className="footnote">适用于每部作品独占一个目录。保存后，新任务输出 movie.nfo、poster.jpg 和 fanart.jpg。</p>
+            </div>
             <div className="settings-actor-aliases">
               <div><strong>演员目录别名</strong><p className="footnote">目录核对中确认的名称会用于后续整理路径，不会改写作品元数据或 NFO。</p></div>
               {draft.processing.actor_directory_aliases.length === 0 ? <span className="muted">尚未保存别名规则</span> : draft.processing.actor_directory_aliases.map((rule, index) => <div className="settings-actor-alias-row" key={`${rule.canonical}-${index}`}><span><strong>{rule.canonical}</strong><small>{rule.aliases.join("、")}</small></span><Button type="button" className="text-button" disabled={busy} onClick={() => updateProcessing("actor_directory_aliases", draft.processing.actor_directory_aliases.filter((_, i) => i !== index))}>删除规则</Button></div>)}

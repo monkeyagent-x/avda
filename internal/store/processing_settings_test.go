@@ -92,3 +92,25 @@ func TestProcessingNormalizationRulesPersistInSettings(t *testing.T) {
 		t.Fatalf("saved processing settings did not persist: %+v", saved.Processing)
 	}
 }
+
+func TestEmbyOutputTemplatesPersist(t *testing.T) {
+	s := openTest(t)
+	settings, err := s.Settings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.Processing.NFOFilename = "movie.nfo"
+	settings.Processing.PosterFilename = "poster"
+	settings.Processing.CoverFilename = "fanart"
+	if err := s.SaveSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := s.Settings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := saved.Processing
+	if p.NFOFilename != "movie.nfo" || p.PosterFilename != "poster" || p.CoverFilename != "fanart" {
+		t.Fatalf("saved Emby output templates changed: %q, %q, %q", p.NFOFilename, p.PosterFilename, p.CoverFilename)
+	}
+}

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"avda/internal/metadata"
+	_ "golang.org/x/image/webp"
 )
 
 const (
@@ -377,6 +378,34 @@ func prepareDownloadedArtwork(role, sourceURL string, data []byte, ext string, r
 	}
 	if encodeErr := jpeg.Encode(&out, cropped, &jpeg.Options{Quality: 92}); encodeErr != nil {
 		return nil, "", "invalid_image"
+	}
+	return out.Bytes(), ".jpg", ""
+}
+
+func encodeEmbyArtwork(role string, data []byte, ext string, limit int64) ([]byte, string, string) {
+	if ext == ".jpg" {
+		return data, ext, ""
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > 40_000_000 {
+		return nil, "", "invalid_image"
+	}
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, "", "invalid_image"
+	}
+	if role == "poster" && img.Bounds().Dx() > img.Bounds().Dy() {
+		img = cropPosterRightHalf(img)
+	}
+	if isPlaceholderImage(img) {
+		return nil, "", "placeholder_image"
+	}
+	var out bytes.Buffer
+	if err := jpeg.Encode(&out, img, &jpeg.Options{Quality: 92}); err != nil {
+		return nil, "", "invalid_image"
+	}
+	if int64(out.Len()) > limit {
+		return nil, "", "size_limit"
 	}
 	return out.Bytes(), ".jpg", ""
 }

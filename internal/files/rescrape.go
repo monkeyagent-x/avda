@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"avda/internal/domain"
 	"avda/internal/metadata"
 	"golang.org/x/sys/unix"
 )
@@ -311,6 +312,7 @@ func BuildLibraryRescrapePlan(ctx context.Context, cfg Config, opts RescrapeOpti
 	md.Number = identity
 
 	output := normalizeOutputOptions(opts.Output)
+	embyDirectory := domain.IsEmbyDirectoryOutput(output.NFOFilename, output.PosterFilename, output.CoverFilename)
 	title := truncateRunes(strings.TrimSpace(md.Title), output.MaxTitleLength)
 	renderedNFO, nfoErr := renderOutputTemplate(output.NFOFilename, identity, title, md.Maker, md.ReleaseDate, md.Actors, output.ActorSeparator, 1, false)
 	if nfoErr != nil {
@@ -327,7 +329,7 @@ func BuildLibraryRescrapePlan(ctx context.Context, cfg Config, opts RescrapeOpti
 
 	existingNFO := pickExistingNFO(nfoNames, renderedNFO, identity)
 	targetNFO := renderedNFO
-	if existingNFO != "" {
+	if existingNFO != "" && !embyDirectory {
 		targetNFO = existingNFO
 	}
 
@@ -349,8 +351,11 @@ func BuildLibraryRescrapePlan(ctx context.Context, cfg Config, opts RescrapeOpti
 	existingPoster, posterSiblings := pickArtworkFiles(imageEntries, posterBase, []string{identity + "-poster", "poster"}, []string{"folder"}, nfoImageForRole(nfoEvidence, "poster"))
 	existingCover, coverSiblings := pickArtworkFiles(imageEntries, coverBase, []string{identity + "-landscape", "landscape", "cover"}, []string{"fanart"}, nfoImageForRole(nfoEvidence, "backdrop"))
 
-	posterPlan := buildImagePlan("poster", targetRel, posterBase, md.PosterURL, opts.IncludePoster, existingPoster, posterSiblings)
-	coverPlan := buildImagePlan("landscape", targetRel, coverBase, md.CoverURL, opts.IncludeCover, existingCover, coverSiblings)
+	if embyDirectory {
+		posterSiblings, coverSiblings = nil, nil
+	}
+	posterPlan := buildImagePlan("poster", targetRel, posterBase, md.PosterURL, opts.IncludePoster, existingPoster, posterSiblings, embyDirectory)
+	coverPlan := buildImagePlan("landscape", targetRel, coverBase, md.CoverURL, opts.IncludeCover, existingCover, coverSiblings, embyDirectory)
 	plan.Images = []RescrapeImagePlan{posterPlan, coverPlan}
 
 	previewImages := make([]ImageResult, 0, 2)
@@ -444,6 +449,7 @@ func ApplyLibraryRescrape(ctx context.Context, cfg Config, opts RescrapeOptions,
 		downloader = downloadMetadataImage
 	}
 	output := normalizeOutputOptions(opts.Output)
+	embyDirectory := domain.IsEmbyDirectoryOutput(output.NFOFilename, output.PosterFilename, output.CoverFilename)
 	timeout := time.Duration(output.DownloadTimeoutSeconds) * time.Second
 
 	type downloadedAsset struct {
@@ -464,6 +470,9 @@ func ApplyLibraryRescrape(ctx context.Context, cfg Config, opts RescrapeOptions,
 		}
 		if reason == "" && len(body) > 0 && ext != "" {
 			body, ext, reason = prepareDownloadedArtwork(img.Role, img.SourceURL, body, ext, false)
+		}
+		if embyDirectory && reason == "" && len(body) > 0 {
+			body, ext, reason = encodeEmbyArtwork(img.Role, body, ext, maxImageBytes)
 		}
 		if reason != "" || len(body) == 0 || ext == "" {
 			if reason == "" {
@@ -610,7 +619,8 @@ func ApplyLibraryRescrape(ctx context.Context, cfg Config, opts RescrapeOptions,
 			continue
 		}
 		var replacedPath string
-		if img.ExistingName != "" && img.ExistingName != targetName {
+		if img.ExistingName != "" && img.ExistingName != targetName &&
+			(!embyDirectory || strings.EqualFold(strings.TrimSuffix(img.ExistingName, filepath.Ext(img.ExistingName)), img.TargetBase)) {
 			if unlinkErr := unix.Unlinkat(int(dir.Fd()), img.ExistingName, 0); unlinkErr != nil && !errors.Is(unlinkErr, unix.ENOENT) {
 				receipt.Warnings = append(receipt.Warnings, "已保存新图片 "+targetName+"，但移除旧图片 "+img.ExistingName+" 失败。")
 			} else {
@@ -933,8 +943,8 @@ func pickArtworkFiles(images []RescrapeSnapshotEntry, targetBase string, aliases
 	return &primary, siblings
 }
 
-func buildImagePlan(role, targetDir, targetBase, sourceURL string, enabled bool, existing *RescrapeSnapshotEntry, siblings []string) RescrapeImagePlan {
-	if existing != nil {
+func buildImagePlan(role, targetDir, targetBase, sourceURL string, enabled bool, existing *RescrapeSnapshotEntry, siblings []string, embyDirectory bool) RescrapeImagePlan {
+	if existing != nil && !embyDirectory {
 		if existingStem := component(strings.TrimSuffix(existing.Name, filepath.Ext(existing.Name))); existingStem != "" {
 			targetBase = existingStem
 		}
@@ -959,6 +969,9 @@ func buildImagePlan(role, targetDir, targetBase, sourceURL string, enabled bool,
 		return p
 	}
 	p.PlannedName = targetBase + estimatedImageExt(p.SourceURL)
+	if embyDirectory {
+		p.PlannedName = targetBase + ".jpg"
+	}
 	if existing != nil {
 		p.Status = "update"
 	} else {

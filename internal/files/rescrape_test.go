@@ -182,6 +182,55 @@ func TestLibraryRescrapePlanAndApplyPreservesVideoAndSTRM(t *testing.T) {
 	}
 }
 
+func TestLibraryRescrapeEmbyDirectoryOutput(t *testing.T) {
+	cfg, workRel := setupLibraryWorkFixture(t)
+	workDir := filepath.Join(cfg.LibraryRoot, workRel)
+	strm := filepath.Join(workDir, "IPX-535-LTX.strm")
+	if err := os.Rename(filepath.Join(workDir, "IPX-535.strm"), strm); err != nil {
+		t.Fatal(err)
+	}
+	strmBefore := fileDigest(t, strm)
+	legacyNFO := filepath.Join(workDir, "IPX-535.nfo")
+	legacyBefore := fileDigest(t, legacyNFO)
+	md := metadata.Metadata{Number: "IPX-535", Title: "New title", PosterURL: "https://example.invalid/poster.png", CoverURL: "https://example.invalid/cover.png"}
+	opts := RescrapeOptions{
+		TargetPath: workRel, Identity: md.Number, IncludeNFO: true, IncludePoster: true, IncludeCover: true,
+		Output: OutputOptions{NFOFilename: "movie.nfo", PosterFilename: "poster", CoverFilename: "fanart"},
+	}
+	ctx := context.Background()
+	plan, err := BuildLibraryRescrapePlan(ctx, cfg, opts, md)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.NFODiff.ExistingName != "IPX-535.nfo" || plan.NFODiff.TargetName != "movie.nfo" {
+		t.Fatalf("unexpected NFO preview: %+v", plan.NFODiff)
+	}
+	art := encodeTestPNG(t, makeDMMJacketFixture(800, 538))
+	download := func(context.Context, string, int64, time.Duration, ProgressFunc, string) ([]byte, string, string, error) {
+		return art, ".png", "", nil
+	}
+	receipt, err := ApplyLibraryRescrape(ctx, cfg, opts, plan, "emby-output", md, download)
+	if err != nil || receipt.Partial {
+		t.Fatalf("apply: %+v, %v", receipt, err)
+	}
+	nfo, err := os.ReadFile(filepath.Join(workDir, "movie.nfo"))
+	if err != nil || !strings.Contains(string(nfo), `<thumb aspect="poster">poster.jpg</thumb>`) || !strings.Contains(string(nfo), `<thumb>fanart.jpg</thumb>`) {
+		t.Fatalf("wrong NFO artwork references: %s, %v", nfo, err)
+	}
+	for _, name := range []string{"poster.jpg", "fanart.jpg"} {
+		data, err := os.ReadFile(filepath.Join(workDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, format, err := image.Decode(bytes.NewReader(data)); err != nil || format != "jpeg" {
+			t.Fatalf("%s is not a JPEG: %s, %v", name, format, err)
+		}
+	}
+	if fileDigest(t, strm) != strmBefore || fileDigest(t, legacyNFO) != legacyBefore {
+		t.Fatal("rescrape modified the STRM or legacy NFO")
+	}
+}
+
 func TestLibraryRescrapeReplacesStaleWebPAndFixesSinglePosterJPG(t *testing.T) {
 	jacketBytes := testLandscapeCoverJPEG(t)
 	downloader := func(_ context.Context, _ string, _ int64, _ time.Duration, _ ProgressFunc, _ string) ([]byte, string, string, error) {

@@ -55,9 +55,10 @@ func NormalizeProcessingSettings(value domain.ProcessingSettings) domain.Process
 	if value.FileTemplate == "" {
 		value.FileTemplate = defaults.FileTemplate
 	}
+	embyDirectory := domain.IsEmbyDirectoryOutput(value.NFOFilename, value.PosterFilename, value.CoverFilename)
 	if value.NFOFilename == "" {
 		value.NFOFilename = defaults.NFOFilename
-	} else if value.NFOFilename == "movie.nfo" {
+	} else if value.NFOFilename == "movie.nfo" && !embyDirectory {
 		// `movie.nfo` was the previous built-in default. Migrate that legacy
 		// default to the normalized identity name; explicit custom templates stay.
 		value.NFOFilename = defaults.NFOFilename
@@ -69,7 +70,7 @@ func NormalizeProcessingSettings(value domain.ProcessingSettings) domain.Process
 	}
 	if value.PosterFilename == "" {
 		value.PosterFilename = defaults.PosterFilename
-	} else if value.PosterFilename == "poster" {
+	} else if value.PosterFilename == "poster" && !embyDirectory {
 		value.PosterFilename = defaults.PosterFilename
 	}
 	if value.ScreenshotFormat == "" {

@@ -1,6 +1,7 @@
 package files
 
 import (
+	"avda/internal/domain"
 	"avda/internal/metadata"
 	"bytes"
 	"context"
@@ -672,6 +673,8 @@ func commitWithProgress(ctx context.Context, cfg Config, req Request, p Plan, ta
 		}
 	}
 	images, imageWarnings := metadataImages(md, req.Output)
+	output := normalizeOutputOptions(req.Output)
+	embyDirectory := domain.IsEmbyDirectoryOutput(output.NFOFilename, output.PosterFilename, output.CoverFilename)
 	for _, image := range images {
 		if err = ctx.Err(); err != nil {
 			return zero, err
@@ -690,6 +693,9 @@ func commitWithProgress(ctx context.Context, cfg Config, req Request, p Plan, ta
 		body, ext, reason, downloadErr := downloadMetadataImage(ctx, image.url, min64(maxImageBytes, left), time.Duration(req.Output.DownloadTimeoutSeconds)*time.Second, progress, image.role)
 		if downloadErr != nil {
 			return zero, downloadErr
+		}
+		if embyDirectory && reason == "" && (image.role == "poster" || image.role == "landscape") {
+			body, ext, reason = encodeEmbyArtwork(image.role, body, ext, min64(maxImageBytes, left))
 		}
 		if reason != "" {
 			r.Images = append(r.Images, ImageResult{Role: image.role, Status: "failed", Reason: reason})
