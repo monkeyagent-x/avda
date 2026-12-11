@@ -97,6 +97,20 @@ func rescrapeTestServer(t *testing.T, downloader files.ImageDownloader) (http.Ha
 	// Build metadata handler via RegistryFromConfig-compatible stub adapter handler.
 	metaMux := http.NewServeMux()
 	metaMux.HandleFunc("POST /api/v1/metadata/lookup", func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			Adapters  []string                    `json:"adapters"`
+			Selection []metadata.AdapterSelection `json:"selection"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if len(input.Adapters) == 1 && input.Adapters[0] == "metatube" {
+			if len(input.Selection) != 1 || input.Selection[0].Adapter != "metatube" || len(input.Selection[0].Upstreams) != 1 || input.Selection[0].Upstreams[0] != "JavBus" {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+		}
 		cs, _ := registry["r18dev"].Lookup(r.Context(), metadata.MetadataQuery{MediaType: "jav", Number: "IPX-535"})
 		write(w, http.StatusOK, map[string]any{"metadata": cs[0].Metadata, "needs_review": false})
 	})
@@ -188,7 +202,7 @@ func TestLibraryRescrapeAPIValidationAndEndToEnd(t *testing.T) {
 	// 2. Preview rescrape; verify disk untouched before confirmation.
 	mp4Hash := sha256File(t, filepath.Join(workDir, "IPX-535.mp4"))
 	strmHash := sha256File(t, filepath.Join(workDir, "IPX-535.strm"))
-	w = call(http.MethodPost, "/api/v1/operations/library-rescrape-preview", `{"root":"library","target_path":"`+targetRel+`","number":"IPX-535","adapters":["r18dev"]}`)
+	w = call(http.MethodPost, "/api/v1/operations/library-rescrape-preview", `{"root":"library","target_path":"`+targetRel+`","number":"IPX-535","adapters":["metatube"],"metatube_upstream":"JavBus"}`)
 	if w.Code != http.StatusAccepted {
 		t.Fatalf("preview create = %d %s", w.Code, w.Body.String())
 	}

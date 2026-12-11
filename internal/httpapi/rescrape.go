@@ -18,26 +18,28 @@ import (
 )
 
 type libraryRescrapePreviewRequest struct {
-	WorkContextID string                       `json:"work_context_id,omitempty"`
-	Root          string                       `json:"root"`
-	TargetPath    string                       `json:"target_path"`
-	Number        string                       `json:"number"`
-	Adapters      []string                     `json:"adapters,omitempty"`
-	Overrides     map[string]metadata.Override `json:"overrides,omitempty"`
-	IncludeNFO    *bool                        `json:"include_nfo,omitempty"`
-	IncludePoster *bool                        `json:"include_poster,omitempty"`
-	IncludeCover  *bool                        `json:"include_cover,omitempty"`
+	WorkContextID    string                       `json:"work_context_id,omitempty"`
+	Root             string                       `json:"root"`
+	TargetPath       string                       `json:"target_path"`
+	Number           string                       `json:"number"`
+	Adapters         []string                     `json:"adapters,omitempty"`
+	MetaTubeUpstream string                       `json:"metatube_upstream,omitempty"`
+	Overrides        map[string]metadata.Override `json:"overrides,omitempty"`
+	IncludeNFO       *bool                        `json:"include_nfo,omitempty"`
+	IncludePoster    *bool                        `json:"include_poster,omitempty"`
+	IncludeCover     *bool                        `json:"include_cover,omitempty"`
 }
 
 type libraryRescrapePreviewInput struct {
-	WorkContextID string                       `json:"work_context_id,omitempty"`
-	Root          string                       `json:"root"`
-	TargetPath    string                       `json:"target_path"`
-	Number        string                       `json:"number"`
-	Adapters      []string                     `json:"adapters"`
-	Overrides     map[string]metadata.Override `json:"overrides,omitempty"`
-	Normalization metadata.NormalizationRules  `json:"normalization"`
-	Options       files.RescrapeOptions        `json:"options"`
+	WorkContextID    string                       `json:"work_context_id,omitempty"`
+	Root             string                       `json:"root"`
+	TargetPath       string                       `json:"target_path"`
+	Number           string                       `json:"number"`
+	Adapters         []string                     `json:"adapters"`
+	MetaTubeUpstream string                       `json:"metatube_upstream,omitempty"`
+	Overrides        map[string]metadata.Override `json:"overrides,omitempty"`
+	Normalization    metadata.NormalizationRules  `json:"normalization"`
+	Options          files.RescrapeOptions        `json:"options"`
 }
 
 type libraryRescrapePreviewResult struct {
@@ -118,6 +120,11 @@ func (s *server) createLibraryRescrapePreviewOperation(w http.ResponseWriter, r 
 		fail(w, http.StatusBadRequest, "invalid_request", "请选择一到四个已知元数据来源")
 		return
 	}
+	upstream := strings.TrimSpace(request.MetaTubeUpstream)
+	if upstream != "" && !seen["metatube"] {
+		fail(w, http.StatusBadRequest, "invalid_request", "必须选择 MetaTube 才能指定其上游来源")
+		return
+	}
 
 	includeNFO := request.IncludeNFO == nil || *request.IncludeNFO
 	includePoster := request.IncludePoster == nil || *request.IncludePoster
@@ -149,14 +156,15 @@ func (s *server) createLibraryRescrapePreviewOperation(w http.ResponseWriter, r 
 	}
 
 	input, err := json.Marshal(libraryRescrapePreviewInput{
-		WorkContextID: strings.TrimSpace(request.WorkContextID),
-		Root:          "library",
-		TargetPath:    validatedPath,
-		Number:        normalizedNumber,
-		Adapters:      adapters,
-		Overrides:     request.Overrides,
-		Normalization: settings.Processing.Normalization,
-		Options:       opts,
+		WorkContextID:    strings.TrimSpace(request.WorkContextID),
+		Root:             "library",
+		TargetPath:       validatedPath,
+		Number:           normalizedNumber,
+		Adapters:         adapters,
+		MetaTubeUpstream: upstream,
+		Overrides:        request.Overrides,
+		Normalization:    settings.Processing.Normalization,
+		Options:          opts,
 	})
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "operation_store_failed", "无法保存重新刮削预览参数")
@@ -280,12 +288,23 @@ func (s *server) runLibraryRescrapePreviewItem(parent context.Context, cfg files
 
 	ctx, cancel := context.WithTimeout(parent, 45*time.Second)
 	defer cancel()
+	var selection []metadata.AdapterSelection
+	if input.MetaTubeUpstream != "" {
+		for _, adapter := range input.Adapters {
+			entry := metadata.AdapterSelection{Adapter: adapter}
+			if adapter == "metatube" {
+				entry.Upstreams = []string{input.MetaTubeUpstream}
+			}
+			selection = append(selection, entry)
+		}
+	}
 	lookupPayload, _ := json.Marshal(struct {
 		Number        string                       `json:"number"`
 		Adapters      []string                     `json:"adapters"`
+		Selection     []metadata.AdapterSelection  `json:"selection,omitempty"`
 		Overrides     map[string]metadata.Override `json:"overrides,omitempty"`
 		Normalization metadata.NormalizationRules  `json:"normalization"`
-	}{input.Number, input.Adapters, input.Overrides, input.Normalization})
+	}{input.Number, input.Adapters, selection, input.Overrides, input.Normalization})
 
 	recorder := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/metadata/lookup", bytes.NewReader(lookupPayload)).WithContext(ctx)
