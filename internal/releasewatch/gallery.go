@@ -39,6 +39,26 @@ func (f *Fetcher) PreviewGallery(ctx context.Context, source domain.ReleaseSourc
 	if !knownDirectHost(provider, pageURL) {
 		return PreviewAssets{}, errors.New("unsupported source detail URL")
 	}
+	if provider == "javdb" && f != nil && f.JavDB != nil && f.JavDB.Status().Configured {
+		if videoID, _, err := javdb.ParseVideoDetailURL(pageURL); err == nil {
+			if detail, err := f.JavDB.LookupAppMovieDetail(ctx, videoID); err == nil {
+				assets := PreviewAssets{Images: []domain.ReleasePreviewImage{}, Videos: []domain.ReleaseMediaLink{}}
+				if base, parseErr := url.Parse(pageURL); parseErr == nil {
+					for _, shot := range detail.Screenshots {
+						if normalized := normalizeGalleryImageURL(base, shot); normalized != "" {
+							assets.Images = append(assets.Images, domain.ReleasePreviewImage{URL: normalized})
+						}
+					}
+					if detail.PreviewVideoURL != "" {
+						if videoURL := normalizePreviewVideoURL(base, detail.PreviewVideoURL); videoURL != "" {
+							assets.Videos = append(assets.Videos, domain.ReleaseMediaLink{Label: "JavDB 预览", URL: videoURL, Kind: "video"})
+						}
+					}
+				}
+				return assets, nil
+			}
+		}
+	}
 	body, err := f.readGalleryPage(ctx, provider, pageURL)
 	if err != nil {
 		return PreviewAssets{}, err
@@ -334,12 +354,6 @@ func normalizePreviewVideoURL(base *url.URL, raw string) string {
 }
 
 func (f *Fetcher) readGalleryPage(ctx context.Context, provider, rawURL string) ([]byte, error) {
-	if provider == "javdb" && f != nil && f.JavDB != nil && f.JavDB.Status().Configured {
-		body, err := f.JavDB.ReadPage(ctx, rawURL)
-		if err == nil && len(body) > 0 {
-			return body, nil
-		}
-	}
 	u, err := url.Parse(rawURL)
 	if err != nil || u == nil || u.Scheme != "https" || !knownDirectHost(provider, rawURL) {
 		return nil, errors.New("unsupported source detail URL")

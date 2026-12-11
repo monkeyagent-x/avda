@@ -1,10 +1,7 @@
 package javdb
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
-	"net/http"
 	"time"
 )
 
@@ -51,87 +48,9 @@ func (m *SessionManager) AddToList(ctx context.Context, videoID VideoID, listID 
 		}
 		m.mu.Unlock()
 	}()
-	transport := m.cookieTransport
-	if active.Mode() == ModeExclusiveBrowser {
-		transport = nil
-	}
-	client, err := NewSessionCheckClient(active, transport, m.timeout)
-	if err != nil {
+	appClient, ok := active.snapshotApp()
+	if !ok {
 		return AddResult{Status: StatusUnexpected, Outcome: AddNotAttempted}
 	}
-	pre := fetchSimpleLists(ctx, client, videoID)
-	if pre.Status != StatusAuthenticated {
-		return AddResult{Status: pre.Status, Outcome: AddNotAttempted}
-	}
-	state, found := listState(pre.Lists, listID)
-	if !found {
-		return AddResult{Status: StatusAuthenticated, Outcome: AddListNotFound}
-	}
-	if state.Checked {
-		return AddResult{Status: StatusAuthenticated, Outcome: AddAlreadyAdded}
-	}
-	if err := ctx.Err(); err != nil {
-		return AddResult{Status: statusForContextError(err), Outcome: AddNotAttempted}
-	}
-	token, status := fetchCSRFToken(ctx, client)
-	if status != StatusAuthenticated {
-		return AddResult{Status: status, Outcome: AddNotAttempted}
-	}
-	body, err := json.Marshal(struct {
-		VideoID string `json:"video_id"`
-		Checked bool   `json:"checked"`
-		ListID  string `json:"list_id"`
-	}{VideoID: string(videoID), Checked: true, ListID: listID})
-	if err != nil {
-		return AddResult{Status: StatusUnexpected, Outcome: AddNotAttempted}
-	}
-	req, status := newJavDBRequest(ctx, client.session, http.MethodPost, removeFromListPath, bytes.NewReader(body))
-	if status != StatusAuthenticated {
-		return AddResult{Status: status, Outcome: AddNotAttempted}
-	}
-	req.Header.Set("Accept", "application/json, text/javascript, */*; q=0.01")
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Requested-With", "XMLHttpRequest")
-	req.Header.Set("X-CSRF-Token", token)
-	req.Header.Set("Referer", javDBOrigin(client.session)+removeHomePath)
-	req.Header.Set("Origin", javDBOrigin(client.session))
-	if err := ctx.Err(); err != nil {
-		return AddResult{Status: statusForContextError(err), Outcome: AddNotAttempted}
-	}
-	resp, postErr := client.httpClient.Do(req)
-	if postErr != nil {
-		if ctx.Err() != nil {
-			return AddResult{Status: statusForContextError(ctx.Err()), Outcome: AddUncertain, Attempted: true}
-		}
-		return verifyAddReadback(ctx, client, videoID, listID, classifyRequestError(ctx, postErr))
-	}
-	if resp == nil {
-		return verifyAddReadback(ctx, client, videoID, listID, StatusUnexpected)
-	}
-	_, postStatus := readLimitedResponse(ctx, resp, maxRemovePageBody)
-	if ctx.Err() != nil {
-		return AddResult{Status: statusForContextError(ctx.Err()), Outcome: AddUncertain, Attempted: true}
-	}
-	if postStatus == "" {
-		postStatus = StatusAuthenticated
-	}
-	return verifyAddReadback(ctx, client, videoID, listID, postStatus)
-}
-
-func verifyAddReadback(ctx context.Context, client *SessionCheckClient, videoID VideoID, listID string, fallback CheckStatus) AddResult {
-	if ctx.Err() != nil {
-		return AddResult{Status: statusForContextError(ctx.Err()), Outcome: AddUncertain, Attempted: true}
-	}
-	readback := fetchSimpleLists(ctx, client, videoID)
-	if readback.Status != StatusAuthenticated {
-		return AddResult{Status: readback.Status, Outcome: AddUncertain, Attempted: true}
-	}
-	state, found := listState(readback.Lists, listID)
-	if found && state.Checked {
-		return AddResult{Status: StatusAuthenticated, Outcome: AddAdded, Attempted: true}
-	}
-	if fallback != StatusAuthenticated {
-		return AddResult{Status: fallback, Outcome: AddUncertain, Attempted: true}
-	}
-	return AddResult{Status: StatusAuthenticated, Outcome: AddUncertain, Attempted: true}
+	return addToListApp(ctx, appClient, videoID, listID)
 }

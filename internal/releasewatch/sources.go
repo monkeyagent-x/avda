@@ -101,15 +101,15 @@ func (f *Fetcher) actorsFromJavDBDetail(ctx context.Context, rawURL string) []st
 	if f == nil || f.JavDB == nil || !f.JavDB.Status().Configured {
 		return nil
 	}
-	body, err := f.JavDB.ReadPage(ctx, rawURL)
-	if err != nil || looksLikeChallenge(string(body)) || isAgeVerificationPage(string(body)) {
-		return nil
-	}
-	doc, err := xhtml.Parse(strings.NewReader(string(body)))
+	videoID, _, err := javdb.ParseVideoDetailURL(rawURL)
 	if err != nil {
 		return nil
 	}
-	return extractActors(doc)
+	detail, err := f.JavDB.LookupAppMovieDetail(ctx, videoID)
+	if err != nil {
+		return nil
+	}
+	return detail.Actors
 }
 
 func (f *Fetcher) client() *http.Client {
@@ -318,13 +318,7 @@ func parseFeed(data []byte) ([]feedEntry, error) {
 }
 
 func (f *Fetcher) fetchPage(ctx context.Context, source domain.ReleaseSource, sub domain.ReleaseSubscription) ([]Candidate, error) {
-	var body []byte
-	var err error
-	if strings.EqualFold(source.Provider, "javdb") && f != nil && f.JavDB != nil && f.JavDB.Status().Configured {
-		body, err = f.JavDB.ReadPage(ctx, source.PageURL)
-	} else {
-		body, _, err = f.get(ctx, source.PageURL)
-	}
+	body, _, err := f.get(ctx, source.PageURL)
 	if err != nil {
 		return nil, err
 	}

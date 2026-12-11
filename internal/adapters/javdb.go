@@ -66,22 +66,31 @@ func (a *JavDB) Lookup(ctx context.Context, q metadata.MetadataQuery) ([]metadat
 	}
 
 	value := metadata.Metadata{Number: requested, Title: hit.Title, ReleaseDate: hit.ReleaseDate, Actors: append([]string(nil), hit.Actors...), CoverURL: hit.Thumbnail, PosterURL: hit.Thumbnail}
-	body, err := a.session.ReadPage(ctx, hit.URL)
-	if err != nil {
-		return nil, mapJavDBPageError(ctx, err)
+	appDetail, appErr := a.session.LookupAppMovieDetail(ctx, hit.VideoID)
+	if appErr != nil {
+		return nil, mapJavDBPageError(ctx, appErr)
 	}
-	detail, err := parseJavDBDetail(body, requested, hit.URL)
-	if err != nil {
-		return nil, metadata.NewError(metadata.Protocol, "JavDB detail page could not be parsed", false)
-	}
-	mergeJavDBMetadata(&value, detail)
+	mergeJavDBMetadata(&value, javDBDetail{
+		title:       appDetail.Title,
+		release:     appDetail.ReleaseDate,
+		studio:      appDetail.Studio,
+		label:       appDetail.Label,
+		series:      appDetail.Series,
+		director:    appDetail.Director,
+		plot:        appDetail.Plot,
+		cover:       appDetail.CoverURL,
+		runtime:     appDetail.Runtime,
+		actors:      appDetail.Actors,
+		genres:      appDetail.Genres,
+		screenshots: appDetail.Screenshots,
+	})
 	candidate := metadata.Candidate{
 		RequestedIdentity: requested,
 		ReportedIdentity:  requested,
 		Source:            metadata.Source{Adapter: "javdb", Upstream: "JavDB", UpstreamID: hit.VideoID, URL: hit.URL},
 		Metadata:          value,
 	}
-	if err = metadata.ValidateCandidate(q, candidate); err != nil {
+	if err := metadata.ValidateCandidate(q, candidate); err != nil {
 		return nil, err
 	}
 	return []metadata.Candidate{candidate}, nil

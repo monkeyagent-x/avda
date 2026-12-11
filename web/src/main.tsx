@@ -5,7 +5,6 @@ import React, { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   request,
-  requestBlob,
   fetchAuthStatus,
   logoutSession,
   type AuthStatusResponse,
@@ -39,7 +38,6 @@ import "./style.css";
 import { Toaster, toast } from "sonner";
 import { AuthGate } from "./AuthGate";
 import { isAuthGateRequired, shouldShowAuthGate } from "./authGateState";
-import { JavDBBrowserLogin, type JavDBBrowserInput, type JavDBBrowserLoginStatus } from "./JavDBBrowserLogin";
 import { MediaServerSettingsPanel } from "./MediaServerSettingsPanel";
 import { SecurityAccountPanel } from "./SecurityAccountPanel";
 import { readWorkContext, workbenchHref, type WorkContext } from "./workContext";
@@ -185,28 +183,23 @@ const javdbStatusLabels: Record<JavDBCheckStatus, string> = {
 };
 function JavDBSettings({
   session,
-  browserStatus,
-  onImport,
   onCheck,
   onClear,
-  onBrowserStart,
-  onBrowserScreenshot,
-  onBrowserInput,
-  onBrowserComplete,
-  onBrowserCancel,
+  onAppCaptcha,
+  onAppLogin,
 }: {
   session: JavDBSessionStatus | null;
-  browserStatus: JavDBBrowserLoginStatus;
-  onImport: (cookie: string) => Promise<{ status: JavDBCheckStatus; session: JavDBSessionStatus }>;
   onCheck: () => Promise<JavDBSessionStatus>;
   onClear: () => Promise<JavDBSessionStatus>;
-  onBrowserStart: () => Promise<JavDBBrowserLoginStatus>;
-  onBrowserScreenshot: () => Promise<Blob>;
-  onBrowserInput: (input: JavDBBrowserInput) => Promise<void>;
-  onBrowserComplete: () => Promise<{ status: JavDBCheckStatus; session: JavDBSessionStatus }>;
-  onBrowserCancel: () => Promise<JavDBBrowserLoginStatus>;
+  onAppCaptcha: () => Promise<{ captcha_key: string; image_data_url: string; expires_in_seconds: number }>;
+  onAppLogin: (input: { username?: string; password?: string; captcha_key?: string; captcha_answer?: string; token?: string }) => Promise<{ status: JavDBCheckStatus; session: JavDBSessionStatus }>;
 }) {
-  const [cookie, setCookie] = useState("");
+  const [appUsername, setAppUsername] = useState("");
+  const [appPassword, setAppPassword] = useState("");
+  const [appCaptchaKey, setAppCaptchaKey] = useState("");
+  const [appCaptchaImg, setAppCaptchaImg] = useState("");
+  const [appCaptchaAnswer, setAppCaptchaAnswer] = useState("");
+  const [appToken, setAppToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState<JavDBSessionStatus | null>(null);
@@ -214,8 +207,7 @@ function JavDBSettings({
   useEffect(() => setResult(session), [session]);
   const current = result || session;
   const hasSecureTransport = current?.secure_transport ?? false;
-  const cookieImportAllowed = current?.cookie_import_allowed ?? hasSecureTransport;
-  const browserControlAllowed = current?.browser_control_allowed ?? hasSecureTransport;
+  const loginAllowed = current?.cookie_import_allowed ?? hasSecureTransport;
   const run = async (operation: () => Promise<JavDBSessionStatus>) => {
     setBusy(true);
     setError("");
@@ -236,78 +228,81 @@ function JavDBSettings({
   return (
     <section className="setting-section javdb-settings" aria-labelledby="javdb-settings-title">
       <h2 id="javdb-settings-title">JavDB 登录</h2>
-      <p>先导入已有 Cookie 并检查登录态。Cookie 会使用 AES-256-GCM 加密后保存在 AVDA SQLite 中；独立密钥文件需要妥善备份。</p>
+      <p>使用 JavDB App API 账号密码或 JWT Token 登录。App Token 会使用 AES-256-GCM 加密后保存在 AVDA SQLite 中；独立密钥文件需要妥善备份。</p>
       <div className="javdb-session-row" aria-live="polite">
         <span className={`badge ${statusClass}`}>{javdbStatusLabels[status]}</span>
-        {current?.mode === "imported_cookie" && <span className="muted">Cookie 导入模式</span>}
-        {current?.mode === "exclusive_browser" && <span className="muted">专用浏览器模式</span>}
-        {attemptStatus && attemptStatus !== "authenticated" && <span className="badge status-failed">本次导入：{javdbStatusLabels[attemptStatus]}</span>}
+        {current?.mode === "app_token" && <span className="muted">App API 模式</span>}
+        {attemptStatus && attemptStatus !== "authenticated" && <span className="badge status-failed">本次登录：{javdbStatusLabels[attemptStatus]}</span>}
         {current?.last_checked_at && <span className="muted">最近检查 {date(current.last_checked_at)}</span>}
       </div>
-      {current?.credential_stored && !current.configured && !current.credential_locked && !current.credential_restore_failed && <p className="secure-transport-note" role="status">已保存的 JavDB Cookie 尚未载入，最近检查结果为“{javdbStatusLabels[status]}”。点击“重新检查”会重试恢复，不需要重新粘贴 Cookie。</p>}
-      <JavDBBrowserLogin
-        status={browserStatus}
-        secureTransport={hasSecureTransport}
-        cookieImportAllowed={cookieImportAllowed}
-        browserControlAllowed={browserControlAllowed}
-        onStart={onBrowserStart}
-        onScreenshot={onBrowserScreenshot}
-        onInput={onBrowserInput}
-        onComplete={onBrowserComplete}
-        onCancel={onBrowserCancel}
-      />
+      {current?.credential_stored && !current.configured && !current.credential_locked && !current.credential_restore_failed && <p className="secure-transport-note" role="status">已保存的 JavDB App Token 尚未载入，最近检查结果为“{javdbStatusLabels[status]}”。点击“重新检查”会重试恢复，不需要重新登录。</p>}
       <form className="javdb-cookie-form"
         onSubmit={async (event) => {
           event.preventDefault();
-          if (!cookie.trim() || busy || !cookieImportAllowed || !current?.persistence_available) return;
+          if (busy || !loginAllowed || !current?.persistence_available) return;
+          if (!appToken.trim() && (!appUsername.trim() || !appPassword)) return;
           setBusy(true);
           setError("");
           setAttemptStatus(null);
-          let imported: { status: JavDBCheckStatus; session: JavDBSessionStatus } | null = null;
           try {
-            imported = await onImport(cookie);
-            setResult(imported.session);
-            setAttemptStatus(imported.status);
+            const res = await onAppLogin(appToken.trim()
+              ? { token: appToken.trim() }
+              : { username: appUsername.trim(), password: appPassword, captcha_key: appCaptchaKey, captcha_answer: appCaptchaAnswer.trim() });
+            setResult(res.session);
+            setAttemptStatus(res.status);
+            if (res.status === "authenticated") {
+              setAppPassword("");
+              setAppCaptchaAnswer("");
+              setAppCaptchaKey("");
+              setAppCaptchaImg("");
+              setAppToken("");
+            } else {
+              setError(javdbStatusLabels[res.status] + "。请检查 JavDB App 账号、密码或验证码。");
+            }
           } catch (err) {
-            setError(err instanceof Error ? err.message : "导入失败，请重试。");
+            setError(err instanceof Error ? err.message : "App 登录失败，请重试。");
           } finally {
             setBusy(false);
           }
-          setCookie("");
-          if (imported && imported.status !== "authenticated")
-            setError(javdbStatusLabels[imported.status] + "。请确认复制的是 JavDB 的 Cookie 或 cURL 请求。原有会话保持不变。");
         }}
       >
-        <label className="field javdb-cookie-field" htmlFor="javdb-cookie-input">
-          Cookie 或复制的 cURL 请求
-          <textarea
-            id="javdb-cookie-input"
-            rows={5}
-            autoComplete="off"
-            spellCheck={false}
-            disabled={busy || !cookieImportAllowed || !current?.persistence_available}
-            value={cookie}
-            onChange={(event) => setCookie(event.target.value)}
-            placeholder="粘贴 Cookie: … 或浏览器复制的 curl 命令"
-            aria-describedby="javdb-cookie-help"
-          />
-        </label>
-        <p id="javdb-cookie-help" className="footnote">Cookie 不会以明文写入 SQLite 或日志。导入会向 JavDB 发送一次只读登录状态检查；只有确认登录成功才替换当前会话。</p>
-        {!cookieImportAllowed && <p className="secure-transport-note" role="status">Cookie 导入需要 HTTPS、在 AVDA 所在机器上通过 localhost 访问，或由管理员明确启用的可信局域网 HTTP。</p>}
-        {cookieImportAllowed && !hasSecureTransport && <p className="secure-transport-note" role="status">当前通过可信局域网 HTTP 导入 Cookie，内容会在局域网内明文传输。请仅在可信网络中使用。</p>}
-        {!current?.persistence_available && <p className="secure-transport-note" role="status">凭据加密存储当前不可用，Cookie 导入已禁用。请检查服务端独立密钥文件及其权限。</p>}
+        <div className="grid-2">
+          <label className="field">用户名 / 邮箱<Input value={appUsername} onChange={(e) => setAppUsername(e.target.value)} disabled={busy || !loginAllowed || !current?.persistence_available} /></label>
+          <label className="field">密码<Input type="password" value={appPassword} onChange={(e) => setAppPassword(e.target.value)} disabled={busy || !loginAllowed || !current?.persistence_available} /></label>
+        </div>
+        <div className="row-actions" style={{ marginTop: "0.5rem", alignItems: "center", gap: "0.75rem" }}>
+          <Button type="button" disabled={busy || !loginAllowed} onClick={async () => {
+            setBusy(true);
+            setError("");
+            try {
+              const cap = await onAppCaptcha();
+              setAppCaptchaKey(cap.captcha_key);
+              setAppCaptchaImg(cap.image_data_url);
+            } catch (err) {
+              setError(err instanceof Error ? err.message : "获取验证码失败。");
+            } finally {
+              setBusy(false);
+            }
+          }}>获取验证码</Button>
+          {appCaptchaImg && <img src={appCaptchaImg} alt="JavDB 验证码" style={{ height: "36px", borderRadius: "4px" }} />}
+          {appCaptchaKey && <Input placeholder="输入验证码" value={appCaptchaAnswer} onChange={(e) => setAppCaptchaAnswer(e.target.value)} disabled={busy} style={{ maxWidth: "140px" }} />}
+        </div>
+        <label className="field" style={{ marginTop: "0.5rem" }}>或直接粘贴 App JWT Token<Input type="password" value={appToken} onChange={(e) => setAppToken(e.target.value)} disabled={busy || !loginAllowed || !current?.persistence_available} placeholder="留空则使用上方账号密码登录" /></label>
+        {!loginAllowed && <p className="secure-transport-note" role="status">JavDB App 登录需要 HTTPS、在 AVDA 所在机器上通过 localhost 访问，或由管理员明确启用的可信局域网 HTTP。</p>}
+        {loginAllowed && !hasSecureTransport && <p className="secure-transport-note" role="status">当前通过可信局域网 HTTP 登录，凭据会在局域网内明文传输。请仅在可信网络中使用。</p>}
+        {!current?.persistence_available && <p className="secure-transport-note" role="status">凭据加密存储当前不可用，登录已禁用。请检查服务端独立密钥文件及其权限。</p>}
         {current?.credential_locked && <p className="secure-transport-note" role="status">数据库中有加密会话，但当前没有可用密钥；配置原密钥文件后可恢复，或清除这条加密会话。</p>}
-        {current?.credential_restore_failed && <p className="secure-transport-note" role="status">已保存的加密会话无法解密，可能是密钥不匹配或数据损坏。请检查服务端密钥文件，或重新导入有效 Cookie 覆盖当前记录；重新导入会立即生效。</p>}
+        {current?.credential_restore_failed && <p className="secure-transport-note" role="status">已保存的加密会话无法解密，可能是密钥不匹配或数据损坏。请检查服务端密钥文件，或重新登录覆盖当前记录。</p>}
         {error && <p className="javdb-error" role="alert">{error}</p>}
-        <div className="javdb-actions">
-          <Button type="submit" className="primary" disabled={busy || !cookie.trim() || !cookieImportAllowed || !current?.persistence_available}>
-            {busy ? "检查中…" : "检查并导入"}
+        <div className="javdb-actions" style={{ marginTop: "0.5rem" }}>
+          <Button type="submit" className="primary" disabled={busy || !loginAllowed || !current?.persistence_available || (!appToken.trim() && (!appUsername.trim() || !appPassword))}>
+            {busy ? "登录中…" : "登录 / 保存 App Token"}
           </Button>
           <Button type="button" disabled={busy || !(current?.configured || (current?.credential_stored && !current?.credential_locked && !current?.credential_restore_failed))} onClick={() => void run(onCheck)}>
             重新检查
           </Button>
-          <Button type="button" disabled={busy || !(current?.credential_stored || current?.configured || browserStatus.available || browserStatus.state === "error")} onClick={() => void run(onClear)}>
-            {browserStatus.available || browserStatus.state === "error" ? "清除会话和专用浏览器资料" : "清除会话"}
+          <Button type="button" disabled={busy || !(current?.credential_stored || current?.configured)} onClick={() => void run(onClear)}>
+            清除会话
           </Button>
         </div>
       </form>
@@ -322,16 +317,11 @@ function SettingsPage({
   onAuthChanged,
   onLogout,
   javdbSession,
-  javdbBrowserStatus,
   onSave,
-  onImportJavDBCookie,
   onCheckJavDB,
   onClearJavDB,
-  onStartJavDBBrowser,
-  onJavDBBrowserScreenshot,
-  onJavDBBrowserInput,
-  onCompleteJavDBBrowser,
-  onCancelJavDBBrowser,
+  onJavDBAppCaptcha,
+  onJavDBAppLogin,
   busy,
 }: {
   initialView: "media" | "security" | "maintenance" | "integrations";
@@ -341,16 +331,11 @@ function SettingsPage({
   onAuthChanged: () => void;
   onLogout: () => Promise<void>;
   javdbSession: JavDBSessionStatus | null;
-  javdbBrowserStatus: JavDBBrowserLoginStatus;
   onSave: (value: Settings) => Promise<void>;
-  onImportJavDBCookie: (cookie: string) => Promise<{ status: JavDBCheckStatus; session: JavDBSessionStatus }>;
   onCheckJavDB: () => Promise<JavDBSessionStatus>;
   onClearJavDB: () => Promise<JavDBSessionStatus>;
-  onStartJavDBBrowser: () => Promise<JavDBBrowserLoginStatus>;
-  onJavDBBrowserScreenshot: () => Promise<Blob>;
-  onJavDBBrowserInput: (input: JavDBBrowserInput) => Promise<void>;
-  onCompleteJavDBBrowser: () => Promise<{ status: JavDBCheckStatus; session: JavDBSessionStatus }>;
-  onCancelJavDBBrowser: () => Promise<JavDBBrowserLoginStatus>;
+  onJavDBAppCaptcha: () => Promise<{ captcha_key: string; image_data_url: string; expires_in_seconds: number }>;
+  onJavDBAppLogin: (input: { username?: string; password?: string; captcha_key?: string; captcha_answer?: string; token?: string }) => Promise<{ status: JavDBCheckStatus; session: JavDBSessionStatus }>;
   busy: boolean;
 }) {
   const [settingsView, setSettingsView] = useState<"media" | "security" | "maintenance" | "integrations">(initialView);
@@ -1220,15 +1205,10 @@ function SettingsPage({
       {integrationDetail === "javdb" && <>
       <JavDBSettings
         session={javdbSession}
-        browserStatus={javdbBrowserStatus}
-        onImport={onImportJavDBCookie}
         onCheck={onCheckJavDB}
         onClear={onClearJavDB}
-        onBrowserStart={onStartJavDBBrowser}
-        onBrowserScreenshot={onJavDBBrowserScreenshot}
-        onBrowserInput={onJavDBBrowserInput}
-        onBrowserComplete={onCompleteJavDBBrowser}
-        onBrowserCancel={onCancelJavDBBrowser}
+        onAppCaptcha={onJavDBAppCaptcha}
+        onAppLogin={onJavDBAppLogin}
       />
       </>}
       </>}
@@ -1276,7 +1256,6 @@ function App() {
   const actionBusy = useRef(false);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [javdbSession, setJavdbSession] = useState<JavDBSessionStatus | null>(null);
-  const [javdbBrowserStatus, setJavdbBrowserStatus] = useState<JavDBBrowserLoginStatus>({ available: false, running: false, state: "disabled" });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -1405,12 +1384,11 @@ function App() {
           .then((data) => ({ data }), (error: unknown) => ({ error }));
         const notionConfigPromise: Promise<{ data: IntegrationConfig; error?: never } | { data?: never; error: unknown }> = request<IntegrationConfig>("/integrations/config", { signal: controller.signal })
           .then((data) => ({ data }), (error: unknown) => ({ error }));
-        const [operationData, settingData, capabilityData, javdbData, javdbBrowserData, workbenchResult, notionConfigResult] = await Promise.all([
+        const [operationData, settingData, capabilityData, javdbData, workbenchResult, notionConfigResult] = await Promise.all([
           request<{ items: Operation[]; total: number }>("/operations?limit=50", { signal: controller.signal }),
           request<Settings>("/settings", { signal: controller.signal }),
           request<Capabilities>("/capabilities", { signal: controller.signal }),
           request<JavDBSessionStatus>("/integrations/javdb", { signal: controller.signal }),
-          request<JavDBBrowserLoginStatus>("/integrations/javdb/browser", { signal: controller.signal }),
           workbenchPromise,
           notionConfigPromise,
         ]);
@@ -1425,7 +1403,6 @@ function App() {
         }
         setCapabilities(capabilityData);
         setJavdbSession(javdbData);
-        setJavdbBrowserStatus(javdbBrowserData);
         if (notionConfigResult.data) {
           setNotionConfigured(!!notionConfigResult.data.notion.token_set && !!notionConfigResult.data.notion.data_source_id);
         }
@@ -1755,7 +1732,6 @@ function App() {
               onAuthChanged={() => setAuthVersion((value) => value + 1)}
               onLogout={handleLogout}
               javdbSession={javdbSession}
-              javdbBrowserStatus={javdbBrowserStatus}
               busy={busy}
               onSave={async (value) => {
                 let failed = false;
@@ -1772,15 +1748,6 @@ function App() {
                 }, "设置已保存");
                 if (failed) throw new Error("保存失败");
               }}
-              onImportJavDBCookie={async (cookie) => {
-                const imported = await request<{ status: JavDBCheckStatus; session: JavDBSessionStatus }>("/integrations/javdb/cookie", {
-                  method: "POST",
-                  body: JSON.stringify({ cookie }),
-                });
-                setJavdbSession(imported.session);
-                setJavdbBrowserStatus(await request<JavDBBrowserLoginStatus>("/integrations/javdb/browser"));
-                return imported;
-              }}
               onCheckJavDB={async () => {
                 await request<{ status: JavDBCheckStatus }>("/integrations/javdb/check", { method: "POST" });
                 const state = await request<JavDBSessionStatus>("/integrations/javdb");
@@ -1791,41 +1758,25 @@ function App() {
                 try {
                   const state = await request<JavDBSessionStatus>("/integrations/javdb", { method: "DELETE" });
                   setJavdbSession(state);
-                  setJavdbBrowserStatus(await request<JavDBBrowserLoginStatus>("/integrations/javdb/browser"));
                   return state;
                 } catch (error) {
                   try {
-                    const [state, browser] = await Promise.all([
-                      request<JavDBSessionStatus>("/integrations/javdb"),
-                      request<JavDBBrowserLoginStatus>("/integrations/javdb/browser"),
-                    ]);
+                    const state = await request<JavDBSessionStatus>("/integrations/javdb");
                     setJavdbSession(state);
-                    setJavdbBrowserStatus(browser);
                   } catch {
                     // Keep the original DELETE error as the user-visible result.
                   }
                   throw error;
                 }
               }}
-              onStartJavDBBrowser={async () => {
-                const state = await request<JavDBBrowserLoginStatus>("/integrations/javdb/browser/start", { method: "POST" });
-                setJavdbBrowserStatus(state);
-                return state;
-              }}
-              onJavDBBrowserScreenshot={() => requestBlob("/integrations/javdb/browser/screenshot")}
-              onJavDBBrowserInput={async (input) => {
-                await request<void>("/integrations/javdb/browser/input", { method: "POST", body: JSON.stringify(input) });
-              }}
-              onCompleteJavDBBrowser={async () => {
-                const result = await request<{ status: JavDBCheckStatus; session: JavDBSessionStatus; browser: JavDBBrowserLoginStatus }>("/integrations/javdb/browser/complete", { method: "POST" });
-                setJavdbSession(result.session);
-                setJavdbBrowserStatus(result.browser);
-                return result;
-              }}
-              onCancelJavDBBrowser={async () => {
-                const state = await request<JavDBBrowserLoginStatus>("/integrations/javdb/browser/cancel", { method: "POST" });
-                setJavdbBrowserStatus(state);
-                return state;
+              onJavDBAppCaptcha={() => request<{ captcha_key: string; image_data_url: string; expires_in_seconds: number }>("/integrations/javdb/app/captcha")}
+              onJavDBAppLogin={async (input) => {
+                const res = await request<{ status: JavDBCheckStatus; session: JavDBSessionStatus }>("/integrations/javdb/app/login", {
+                  method: "POST",
+                  body: JSON.stringify(input),
+                });
+                setJavdbSession(res.session);
+                return res;
               }}
             />
           ) : routePath === "/media" ? (

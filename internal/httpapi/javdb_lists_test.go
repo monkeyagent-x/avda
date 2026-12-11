@@ -15,30 +15,53 @@ import (
 
 const javdbVideoListsURL = "/api/v1/integrations/javdb/video-lists"
 
-func TestJavDBVideoListsUsesExactDetailURLAndReturnsRedactedLists(t *testing.T) {
-	const secret = "private-cookie-secret"
-	var listCalls atomic.Int32
-	transport := javdbRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.URL.Path == "/users/profile" {
-			return javdbResponse(req, http.StatusOK, `<a href="/users/sign_out">Sign out</a>`), nil
-		}
-		if req.URL.Path != "/users/simple_lists" || req.URL.Query().Get("vid") != "db123" {
-			t.Errorf("unexpected list lookup target: %s", req.URL.Redacted())
-		}
-		if got := req.Header.Get("Cookie"); got != "session="+secret {
-			t.Errorf("expected imported Cookie on exact list request")
-		}
-		listCalls.Add(1)
-		return javdbResponse(req, http.StatusOK, `{"lists":"<label><input type=\"checkbox\" data-list-id=\"list1\" data-list-name=\"预设清单\" value=\"db123\" checked></label><input type=\"checkbox\" data-list-id=\"list2\" data-list-name=\"稍后看\" value=\"db123\">"}`), nil
-	})
-	manager, err := javdb.NewSessionManager(transport, time.Second)
+func newAppSessionManagerForTest(t *testing.T, handler http.HandlerFunc) *javdb.SessionManager {
+	t.Helper()
+	upstream := httptest.NewServer(handler)
+	t.Cleanup(upstream.Close)
+
+	manager, err := javdb.NewSessionManager(time.Second)
 	if err != nil {
 		t.Fatal("could not create JavDB session manager")
 	}
 	t.Cleanup(manager.Close)
-	if result := manager.ReplaceCookie(context.Background(), "session="+secret); result.Status != javdb.StatusAuthenticated {
-		t.Fatalf("test session was not authenticated: %s", result.Status)
+
+	res, err := manager.ReplaceAppTokenPersisted(context.Background(), "secret-jwt-token", upstream.URL, make([]byte, 32), func([]byte) error { return nil })
+	if err != nil || res.Status != javdb.StatusAuthenticated {
+		t.Fatalf("test session was not authenticated: %+v err=%v", res, err)
 	}
+	return manager
+}
+
+func TestJavDBVideoListsUsesExactDetailURLAndReturnsRedactedLists(t *testing.T) {
+	var listCalls atomic.Int32
+	manager := newAppSessionManagerForTest(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/users":
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": 1, "data": map[string]any{"id": 1, "username": "tester"}})
+		case "/api/v1/lists/simple":
+			if got := r.URL.Query().Get("movie_id"); got != "db123" {
+				t.Errorf("unexpected movie_id: %q", got)
+			}
+			if got := r.Header.Get("Authorization"); got != "Bearer secret-jwt-token" {
+				t.Errorf("expected App JWT on exact list request, got %q", got)
+			}
+			listCalls.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"success": 1,
+				"data": map[string]any{
+					"lists": []map[string]any{
+						{"id": "list1", "name": "预设清单", "has_movie": true},
+						{"id": "list2", "name": "稍后看", "has_movie": false},
+					},
+				},
+			})
+		default:
+			t.Errorf("unexpected list lookup target: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
 
 	h := testServer(t, Options{JavDB: manager})
 	response := localJavDBPost(h, javdbVideoListsURL, `{"video_url":"https://javdb.com/v/db123"}`)
@@ -58,27 +81,22 @@ func TestJavDBVideoListsUsesExactDetailURLAndReturnsRedactedLists(t *testing.T) 
 	if listCalls.Load() != 1 {
 		t.Fatalf("expected one exact list request, got %d", listCalls.Load())
 	}
-	if strings.Contains(response.Body.String(), secret) || strings.Contains(response.Body.String(), "<input") {
-		t.Fatal("response exposed credentials or upstream HTML")
+	if strings.Contains(response.Body.String(), "secret-jwt-token") {
+		t.Fatal("response exposed credentials")
 	}
 }
 
 func TestJavDBVideoListsRejectsMalformedURLWithoutRequest(t *testing.T) {
 	var listCalls atomic.Int32
-	manager, err := javdb.NewSessionManager(javdbRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.URL.Path == "/users/profile" {
-			return javdbResponse(req, http.StatusOK, `<a href="/users/sign_out">Sign out</a>`), nil
+	manager := newAppSessionManagerForTest(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/users" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": 1, "data": map[string]any{"id": 1, "username": "tester"}})
+			return
 		}
 		listCalls.Add(1)
-		return javdbResponse(req, http.StatusOK, `{"lists":""}`), nil
-	}), time.Second)
-	if err != nil {
-		t.Fatal("could not create JavDB session manager")
-	}
-	t.Cleanup(manager.Close)
-	if result := manager.ReplaceCookie(context.Background(), "session=secret"); result.Status != javdb.StatusAuthenticated {
-		t.Fatalf("test session was not authenticated: %s", result.Status)
-	}
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": 1, "data": map[string]any{"lists": []any{}}})
+	})
 	before := listCalls.Load()
 
 	h := testServer(t, Options{JavDB: manager})
@@ -95,30 +113,26 @@ func TestJavDBVideoListsRejectsMalformedURLWithoutRequest(t *testing.T) {
 	}
 }
 
-func TestJavDBVideoListsReturnsOnlyUnauthenticatedOrChallengeClassification(t *testing.T) {
+func TestJavDBVideoListsReturnsOnlyUnauthenticatedOrForbiddenClassification(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		statusCode int
 		body       string
 		want       javdb.CheckStatus
 	}{
-		{name: "unauthenticated", statusCode: http.StatusUnauthorized, body: "private upstream detail", want: javdb.StatusUnauthenticated},
-		{name: "challenge", statusCode: http.StatusForbidden, body: "Just a moment... cf-challenge private upstream detail", want: javdb.StatusChallenge},
+		{name: "unauthenticated", statusCode: http.StatusUnauthorized, body: `{"success":0,"message":"private upstream detail"}`, want: javdb.StatusUnauthenticated},
+		{name: "forbidden", statusCode: http.StatusForbidden, body: `{"success":0,"message":"private upstream detail"}`, want: javdb.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			manager, err := javdb.NewSessionManager(javdbRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-				if req.URL.Path == "/users/profile" {
-					return javdbResponse(req, http.StatusOK, `<a href="/users/sign_out">Sign out</a>`), nil
+			manager := newAppSessionManagerForTest(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path == "/api/v1/users" {
+					_ = json.NewEncoder(w).Encode(map[string]any{"success": 1, "data": map[string]any{"id": 1, "username": "tester"}})
+					return
 				}
-				return javdbResponse(req, tc.statusCode, tc.body), nil
-			}), time.Second)
-			if err != nil {
-				t.Fatal("could not create JavDB session manager")
-			}
-			t.Cleanup(manager.Close)
-			if result := manager.ReplaceCookie(context.Background(), "session=secret"); result.Status != javdb.StatusAuthenticated {
-				t.Fatalf("test session was not authenticated: %s", result.Status)
-			}
+				w.WriteHeader(tc.statusCode)
+				_, _ = w.Write([]byte(tc.body))
+			})
 
 			h := testServer(t, Options{JavDB: manager})
 			response := localJavDBPost(h, javdbVideoListsURL, `{"video_url":"https://javdb.com/v/db123"}`)
@@ -132,7 +146,7 @@ func TestJavDBVideoListsReturnsOnlyUnauthenticatedOrChallengeClassification(t *t
 			if got.Status != string(tc.want) || got.Lists == nil || len(got.Lists) != 0 {
 				t.Fatalf("unexpected classified response: %#v", got)
 			}
-			if strings.Contains(response.Body.String(), tc.body) || strings.Contains(response.Body.String(), "secret") {
+			if strings.Contains(response.Body.String(), "private upstream detail") || strings.Contains(response.Body.String(), "secret-jwt-token") {
 				t.Fatal("response exposed upstream details or credentials")
 			}
 		})
@@ -141,20 +155,15 @@ func TestJavDBVideoListsReturnsOnlyUnauthenticatedOrChallengeClassification(t *t
 
 func TestJavDBVideoListsRequiresSecureTransportAndManager(t *testing.T) {
 	var listCalls atomic.Int32
-	manager, err := javdb.NewSessionManager(javdbRoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.URL.Path == "/users/profile" {
-			return javdbResponse(req, http.StatusOK, `<a href="/users/sign_out">Sign out</a>`), nil
+	manager := newAppSessionManagerForTest(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/users" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": 1, "data": map[string]any{"id": 1, "username": "tester"}})
+			return
 		}
 		listCalls.Add(1)
-		return javdbResponse(req, http.StatusOK, `{"lists":""}`), nil
-	}), time.Second)
-	if err != nil {
-		t.Fatal("could not create JavDB session manager")
-	}
-	t.Cleanup(manager.Close)
-	if result := manager.ReplaceCookie(context.Background(), "session=secret"); result.Status != javdb.StatusAuthenticated {
-		t.Fatalf("test session was not authenticated: %s", result.Status)
-	}
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": 1, "data": map[string]any{"lists": []any{}}})
+	})
 
 	h := testServer(t, Options{JavDB: manager})
 	request := httptest.NewRequest(http.MethodPost, javdbVideoListsURL, strings.NewReader(`{"video_url":"https://javdb.com/v/db123"}`))
@@ -165,7 +174,7 @@ func TestJavDBVideoListsRequiresSecureTransportAndManager(t *testing.T) {
 	if blocked.Code != http.StatusOK || listCalls.Load() == 0 {
 		t.Fatalf("plain HTTP list read status=%d calls=%d body=%s", blocked.Code, listCalls.Load(), blocked.Body.String())
 	}
-	if strings.Contains(blocked.Body.String(), "secret") {
+	if strings.Contains(blocked.Body.String(), "secret-jwt-token") {
 		t.Fatal("list response leaked credentials")
 	}
 

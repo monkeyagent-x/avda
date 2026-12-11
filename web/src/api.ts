@@ -704,13 +704,12 @@ export interface SubtitleDownloadInput { number: string; root: MediaRoot; video_
 export type JavDBCheckStatus = "not_configured" | "authenticated" | "unauthenticated" | "forbidden" | "rate_limited" | "challenge" | "timeout" | "unavailable" | "network_error" | "cancelled" | "unexpected";
 export interface JavDBSessionStatus {
   configured: boolean;
-  mode: "" | "imported_cookie" | "exclusive_browser";
+  mode: "" | "app_token";
   status: JavDBCheckStatus;
   last_checked_at?: string;
   closed?: boolean;
   secure_transport: boolean;
   cookie_import_allowed: boolean;
-  browser_control_allowed: boolean;
   persistence_available: boolean;
   credential_stored: boolean;
   credential_locked: boolean;

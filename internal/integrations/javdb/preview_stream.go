@@ -12,8 +12,8 @@ import (
 var regexpJavDBVideoDetailPath = regexp.MustCompile(`^/v/[A-Za-z0-9]{1,64}$`)
 
 // OpenPreviewResource opens one JavDB-hosted HLS playlist or segment through
-// the active imported-cookie session. The caller must close the response body.
-// Media bytes are streamed from the upstream response and are never persisted.
+// the active App session. The caller must close the response body. Media bytes
+// are streamed from the upstream response and are never persisted.
 func (m *SessionManager) OpenPreviewResource(ctx context.Context, rawURL, detailURL, rangeHeader string) (*http.Response, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || u == nil || strings.TrimSpace(rawURL) != rawURL || !validJavDBPreviewPlaybackURL(u) {
@@ -28,22 +28,19 @@ func (m *SessionManager) OpenPreviewResource(ctx context.Context, rawURL, detail
 		ctx = context.Background()
 	}
 
-	// Keep the active session stable until request headers arrive. Concurrent
-	// HLS segment requests are allowed; crawling remains throttled separately.
 	m.mu.RLock()
 	if m.closed || m.active == nil {
 		m.mu.RUnlock()
 		return nil, ErrPageSessionUnavailable
 	}
 	active := m.active
-	mode, originHost, cookies, _, open := active.snapshot()
-	transport := m.cookieTransport
-	if !open || mode != ModeImportedCookie || transport == nil || !isJavDBHost(originHost) {
+	_, ok := active.snapshotApp()
+	if !ok {
 		m.mu.RUnlock()
 		return nil, ErrPageSessionUnavailable
 	}
 	client := &http.Client{
-		Transport: transport,
+		Transport: http.DefaultTransport,
 		CheckRedirect: func(request *http.Request, via []*http.Request) error {
 			if len(via) > 5 || !IsAllowedPreviewResourceURL(request.URL.String()) {
 				return http.ErrUseLastResponse
@@ -56,16 +53,9 @@ func (m *SessionManager) OpenPreviewResource(ctx context.Context, rawURL, detail
 		m.mu.RUnlock()
 		return nil, errors.New("JavDB preview resource request is invalid")
 	}
-	setJavDBBrowserHeaders(req.Header)
-	if isJavDBHost(u.Hostname()) {
-		active.applyImportedHeaders(req.Header)
-		for i := range cookies {
-			req.AddCookie(&cookies[i])
-		}
-	}
 	req.Header.Set("Accept", "*/*")
 	req.Header.Set("Referer", referer.String())
-	req.Header.Set("Origin", "https://"+originHost)
+	req.Header.Set("Origin", "https://"+javdbHost)
 	if safeRangeHeader(rangeHeader) {
 		req.Header.Set("Range", rangeHeader)
 	}

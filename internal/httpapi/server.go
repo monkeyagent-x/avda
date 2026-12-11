@@ -65,11 +65,6 @@ type Options struct {
 	JavDBPersistenceAvailable    bool
 	JavDBCredentialStored        bool
 	JavDBCredentialRestoreFailed bool
-	JavDBBrowserFactory          func(context.Context) (javdb.InteractiveBrowserSession, error)
-	JavDBBrowserBackend          string
-	JavDBBrowserSession          javdb.InteractiveBrowserSession
-	JavDBBrowserRestoreFailed    bool
-	JavDBBrowserClearProfile     func() error
 	Notion                       interface {
 		Configured() bool
 		CanAuthenticate() bool
@@ -102,11 +97,6 @@ type server struct {
 	javdbCredentialStored        atomic.Bool
 	javdbCredentialRestoreFailed atomic.Bool
 	javdbCredentialMu            sync.Mutex
-	javdbBrowserMu               sync.Mutex
-	javdbBrowser                 javdb.InteractiveBrowserSession
-	javdbBrowserPanelOpen        bool
-	javdbBrowserRestoreFailed    atomic.Bool
-	javdbBrowserError            string
 	previewGrantMu               sync.Mutex
 	previewGrants                map[string]*previewStreamGrant
 	previewStreamSlots           chan struct{}
@@ -132,8 +122,6 @@ func New(st *store.Store, opts Options) http.Handler {
 	s := &server{store: st, opts: opts, collectionProviders: providers, operationSlots: make(chan struct{}, 4), operationCancels: make(map[string]context.CancelFunc), previewGrants: make(map[string]*previewStreamGrant), previewStreamSlots: make(chan struct{}, 4), loginLimiter: newLoginRateLimiter()}
 	s.javdbCredentialStored.Store(opts.JavDBCredentialStored)
 	s.javdbCredentialRestoreFailed.Store(opts.JavDBCredentialRestoreFailed)
-	s.javdbBrowser = opts.JavDBBrowserSession
-	s.javdbBrowserRestoreFailed.Store(opts.JavDBBrowserRestoreFailed)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", func(w http.ResponseWriter, r *http.Request) {
 		write(w, 200, map[string]any{"status": "ok"})
@@ -246,13 +234,8 @@ func New(st *store.Store, opts Options) http.Handler {
 	mux.HandleFunc("POST /api/v1/integrations/notion/databases", s.notionCreateDatabase)
 	mux.HandleFunc("POST /api/v1/integrations/notion/data-source", s.notionSelectDataSource)
 	mux.HandleFunc("GET /api/v1/integrations/notion/search", s.notionSearch)
-	mux.HandleFunc("POST /api/v1/integrations/javdb/cookie", s.javdbImportCookie)
-	mux.HandleFunc("GET /api/v1/integrations/javdb/browser", s.javdbBrowserStatus)
-	mux.HandleFunc("POST /api/v1/integrations/javdb/browser/start", s.javdbBrowserStart)
-	mux.HandleFunc("GET /api/v1/integrations/javdb/browser/screenshot", s.javdbBrowserScreenshot)
-	mux.HandleFunc("POST /api/v1/integrations/javdb/browser/input", s.javdbBrowserInput)
-	mux.HandleFunc("POST /api/v1/integrations/javdb/browser/complete", s.javdbBrowserComplete)
-	mux.HandleFunc("POST /api/v1/integrations/javdb/browser/cancel", s.javdbBrowserCancel)
+	mux.HandleFunc("GET /api/v1/integrations/javdb/app/captcha", s.javdbAppCaptcha)
+	mux.HandleFunc("POST /api/v1/integrations/javdb/app/login", s.javdbAppLogin)
 	mux.HandleFunc("POST /api/v1/integrations/javdb/check", s.javdbCheck)
 	mux.HandleFunc("POST /api/v1/integrations/javdb/preview-url", s.resolveJavDBPreviewURL)
 	mux.HandleFunc("GET /api/v1/integrations/javdb/preview-stream/{token}", s.servePreviewPlaylist)
@@ -341,47 +324,6 @@ func (s *server) javdbStatus(w http.ResponseWriter, r *http.Request) {
 	write(w, http.StatusOK, s.javdbStatusValue(r))
 }
 
-func (s *server) javdbImportCookie(w http.ResponseWriter, r *http.Request) {
-	if !javdbCookieImportTransport(r) {
-		fail(w, http.StatusUpgradeRequired, "secure_transport_required", "导入 JavDB Cookie 需要 HTTPS、localhost，或明确启用的可信局域网 HTTP。")
-		return
-	}
-	if s.opts.JavDB == nil {
-		fail(w, http.StatusServiceUnavailable, "javdb_unavailable", "JavDB 会话管理器不可用。")
-		return
-	}
-	if !s.opts.JavDBPersistenceAvailable || len(s.opts.JavDBEncryptionKey) != 32 {
-		fail(w, http.StatusServiceUnavailable, "javdb_persistence_unavailable", "JavDB Cookie 加密存储当前不可用；请检查服务端密钥文件权限。")
-		return
-	}
-	var req struct {
-		Cookie string `json:"cookie"`
-	}
-	if !decode(w, r, &req) {
-		return
-	}
-	s.javdbCredentialMu.Lock()
-	defer s.javdbCredentialMu.Unlock()
-	result, err := s.opts.JavDB.ReplaceCookiePersisted(r.Context(), req.Cookie, s.opts.JavDBEncryptionKey, func(ciphertext []byte) error {
-		return s.store.SaveIntegrationCredentialWithPreference("javdb_cookie", ciphertext, "javdb_auth_mode", string(javdb.ModeImportedCookie))
-	})
-	if err != nil {
-		if errors.Is(err, javdb.ErrVaultInput) {
-			fail(w, http.StatusBadRequest, "invalid_javdb_cookie", "Cookie 或 cURL 内容无效；请检查后重试。")
-			return
-		}
-		fail(w, http.StatusInternalServerError, "javdb_persistence_failed", "JavDB 会话未能安全保存；原有有效会话保持不变。请检查数据库和加密密钥文件。")
-		return
-	}
-	if result.Status == javdb.StatusAuthenticated {
-		s.javdbCredentialStored.Store(true)
-		s.javdbCredentialRestoreFailed.Store(false)
-		s.closeJavDBBrowserCandidate(false)
-		s.triggerReleaseMediaRefresh()
-	}
-	write(w, http.StatusOK, map[string]any{"status": string(result.Status), "session": s.javdbStatusValue(r)})
-}
-
 func (s *server) javdbCheck(w http.ResponseWriter, r *http.Request) {
 	if s.opts.JavDB == nil {
 		fail(w, http.StatusServiceUnavailable, "javdb_unavailable", "JavDB 会话管理器不可用。")
@@ -393,9 +335,9 @@ func (s *server) javdbCheck(w http.ResponseWriter, r *http.Request) {
 	if !s.opts.JavDB.Status().Configured && s.javdbCredentialStored.Load() &&
 		s.opts.JavDBPersistenceAvailable && len(s.opts.JavDBEncryptionKey) == 32 {
 		mode, modeErr := s.store.IntegrationPreference("javdb_auth_mode")
-		if (modeErr == nil && mode == string(javdb.ModeImportedCookie)) || errors.Is(modeErr, sql.ErrNoRows) {
-			if encryptedCookie, loadErr := s.store.LoadIntegrationCredential("javdb_cookie"); loadErr == nil {
-				restoreResult, restoreErr := s.opts.JavDB.RestoreCookie(r.Context(), encryptedCookie, s.opts.JavDBEncryptionKey)
+		if modeErr == nil && mode == string(javdb.ModeAppToken) {
+			if encryptedToken, loadErr := s.store.LoadIntegrationCredential("javdb_app_token"); loadErr == nil {
+				restoreResult, restoreErr := s.opts.JavDB.RestoreAppToken(r.Context(), encryptedToken, s.opts.JavDBEncryptionKey)
 				if restoreErr == nil {
 					result = restoreResult
 					if result.Status == javdb.StatusAuthenticated {
@@ -431,27 +373,19 @@ func (s *server) javdbClear(w http.ResponseWriter, r *http.Request) {
 	}
 	s.javdbCredentialMu.Lock()
 	defer s.javdbCredentialMu.Unlock()
-	if err := s.store.DeleteIntegrationCredentialAndPreference("javdb_cookie", "javdb_auth_mode"); err != nil {
-		fail(w, http.StatusInternalServerError, "javdb_clear_failed", "无法清除加密保存的 JavDB 会话；当前会话仍保留。")
+	if err := s.store.DeleteIntegrationCredentialAndPreference("javdb_app_token", "javdb_auth_mode"); err != nil {
+		fail(w, http.StatusInternalServerError, "javdb_clear_failed", "无法清除加密保存的 JavDB App Token；当前会话仍保留。")
 		return
 	}
-	s.closeJavDBBrowserCandidate(true)
 	s.opts.JavDB.Clear()
 	s.javdbCredentialStored.Store(false)
 	s.javdbCredentialRestoreFailed.Store(false)
-	s.javdbBrowserRestoreFailed.Store(false)
-	if s.opts.JavDBBrowserClearProfile != nil {
-		if err := s.opts.JavDBBrowserClearProfile(); err != nil {
-			fail(w, http.StatusInternalServerError, "javdb_profile_clear_failed", "会话已清除，但专用浏览器资料未能删除；检查服务目录权限后重试清除。")
-			return
-		}
-	}
 	write(w, http.StatusOK, s.javdbStatusValue(r))
 }
 
 func (s *server) javdbStatusValue(r *http.Request) map[string]any {
 	if s.opts.JavDB == nil {
-		return map[string]any{"configured": false, "mode": "", "status": "not_configured", "secure_transport": secureCredentialTransport(r), "cookie_import_allowed": javdbCookieImportTransport(r), "browser_control_allowed": javdbBrowserControlTransport(r), "persistence_available": s.opts.JavDBPersistenceAvailable, "credential_stored": s.javdbCredentialStored.Load(), "credential_locked": s.javdbCredentialStored.Load() && !s.opts.JavDBPersistenceAvailable, "credential_restore_failed": s.javdbCredentialRestoreFailed.Load()}
+		return map[string]any{"configured": false, "mode": "", "status": "not_configured", "secure_transport": secureCredentialTransport(r), "cookie_import_allowed": javdbCookieImportTransport(r), "persistence_available": s.opts.JavDBPersistenceAvailable, "credential_stored": s.javdbCredentialStored.Load(), "credential_locked": s.javdbCredentialStored.Load() && !s.opts.JavDBPersistenceAvailable, "credential_restore_failed": s.javdbCredentialRestoreFailed.Load()}
 	}
 	status := s.opts.JavDB.Status()
 	lastCheckedAt := ""
@@ -470,7 +404,6 @@ func (s *server) javdbStatusValue(r *http.Request) map[string]any {
 		"closed":                    status.Closed,
 		"secure_transport":          secureCredentialTransport(r),
 		"cookie_import_allowed":     javdbCookieImportTransport(r),
-		"browser_control_allowed":   javdbBrowserControlTransport(r),
 		"persistence_available":     s.opts.JavDBPersistenceAvailable,
 		"credential_stored":         s.javdbCredentialStored.Load(),
 		"credential_locked":         s.javdbCredentialStored.Load() && !s.opts.JavDBPersistenceAvailable,
@@ -490,10 +423,6 @@ func trustedLANHTTPTransport(r *http.Request, optInEnv string) bool {
 
 func javdbCookieImportTransport(r *http.Request) bool {
 	return trustedLANHTTPTransport(r, "AVDA_ALLOW_HTTP_COOKIE_IMPORT")
-}
-
-func javdbBrowserControlTransport(r *http.Request) bool {
-	return trustedLANHTTPTransport(r, "AVDA_ALLOW_HTTP_BROWSER_CONTROL")
 }
 
 func secureCredentialTransport(r *http.Request) bool {

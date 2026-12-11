@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
@@ -26,7 +25,6 @@ import (
 	"avda/internal/integrationconfig"
 	"avda/internal/integrations/emby"
 	"avda/internal/integrations/javdb"
-	"avda/internal/integrations/javdb/chromium"
 	"avda/internal/integrations/javlibrary"
 	"avda/internal/integrations/jellyfin"
 	"avda/internal/integrations/magnets"
@@ -157,52 +155,6 @@ func readEncryptionKey(path, envName string) ([]byte, error) {
 	return key, nil
 }
 
-func newJavDBTransport() (http.RoundTripper, func(), error) {
-	log.Printf("JavDB Cookie requests use HTTP")
-	return javdb.NewHTTPTransport()
-}
-
-// javdbLoginBrowser chooses the interactive login browser. AVDA_JAVDB_BROWSER_MODE
-// is "system" or "docker". An empty mode uses the Docker sidecar when
-// AVDA_JAVDB_BROWSER_URL is set, and otherwise uses the system Chromium.
-func javdbLoginBrowser() (mode, debuggerURL string) {
-	mode = strings.ToLower(strings.TrimSpace(os.Getenv("AVDA_JAVDB_BROWSER_MODE")))
-	debuggerURL = strings.TrimSpace(os.Getenv("AVDA_JAVDB_BROWSER_URL"))
-	switch mode {
-	case "", "system", "chromium":
-		if mode == "" && debuggerURL != "" {
-			return "docker", debuggerURL
-		}
-		return "system", ""
-	case "docker", "sidecar":
-		if debuggerURL == "" {
-			debuggerURL = "http://127.0.0.1:9222"
-		}
-		return "docker", debuggerURL
-	default:
-		log.Printf("unknown AVDA_JAVDB_BROWSER_MODE %q; JavDB login uses system Chromium", mode)
-		return "system", ""
-	}
-}
-
-func chromiumExecutableFromEnv() string {
-	if configured := strings.TrimSpace(os.Getenv("AVDA_CHROMIUM_PATH")); configured != "" {
-		if path, err := exec.LookPath(configured); err == nil {
-			return path
-		}
-		return ""
-	}
-	for _, candidate := range []string{
-		"chromium", "chromium-browser", "google-chrome", "google-chrome-stable",
-		"/Applications/Chromium.app/Contents/MacOS/Chromium",
-		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-	} {
-		if path, err := exec.LookPath(candidate); err == nil {
-			return path
-		}
-	}
-	return ""
-}
 
 func main() {
 	if err := run(); err != nil {
@@ -360,103 +312,28 @@ func run() error {
 		return errors.New("invalid saved JavLibrary session")
 	}
 	defer javlibraryManager.Close()
-	javdbTransport, closeJavDBTransport, err := newJavDBTransport()
-	if err != nil {
-		return errors.New("failed to initialize JavDB HTTP transport")
-	}
-	defer closeJavDBTransport()
-	javdbManager, err := javdb.NewSessionManager(javdbTransport, 0)
+	javdbManager, err := javdb.NewSessionManager(0)
 	if err != nil {
 		return err
 	}
-	var browserFactoryOwner *managedJavDBBrowserFactory
-	defer func() {
-		javdbManager.Close()
-		browserFactoryOwner.CloseAll()
-	}()
-	profileDir := strings.TrimSpace(os.Getenv("AVDA_JAVDB_PROFILE_DIR"))
-	if profileDir == "" {
-		profileDir = filepath.Join(filepath.Dir(env("AVDA_DB_PATH", "data/avda.db")), "javdb-profile")
-	}
-	profileDir, err = filepath.Abs(profileDir)
-	if err != nil {
-		return errors.New("invalid AVDA_JAVDB_PROFILE_DIR")
-	}
-	chromiumPath := chromiumExecutableFromEnv()
-	browserMode, browserURL := javdbLoginBrowser()
-	var javdbBrowserFactory func(context.Context) (javdb.InteractiveBrowserSession, error)
-	javdbBrowserClearProfile := func() error { return chromium.ClearProfile(profileDir) }
-	switch browserMode {
-	case "docker":
-		browserFactoryOwner = &managedJavDBBrowserFactory{config: chromium.Config{
-			DebuggerURL:    browserURL,
-			ViewportWidth:  1280,
-			ViewportHeight: 1080,
-			StartupTimeout: 20 * time.Second,
-		}}
-		javdbBrowserFactory = browserFactoryOwner.Open
-		javdbBrowserClearProfile = func() error {
-			clearCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
-			return chromium.ClearRemoteCookies(clearCtx, browserURL)
-		}
-		log.Printf("JavDB login browser attaches to the Docker sidecar")
-	default:
-		if chromiumPath != "" {
-			browserFactoryOwner = &managedJavDBBrowserFactory{config: chromium.Config{
-				ExecutablePath: chromiumPath,
-				ProfileDir:     profileDir,
-				ViewportWidth:  1280,
-				ViewportHeight: 1080,
-				StartupTimeout: 20 * time.Second,
-			}}
-			javdbBrowserFactory = browserFactoryOwner.Open
-			log.Printf("JavDB login browser uses system Chromium")
-		}
-	}
+	defer javdbManager.Close()
 	credentialStored := false
 	credentialRestoreFailed := false
-	browserRestoreFailed := false
-	var startupBrowser javdb.InteractiveBrowserSession
 	authMode, modeErr := st.IntegrationPreference("javdb_auth_mode")
 	if modeErr != nil && !errors.Is(modeErr, sql.ErrNoRows) {
 		return errors.New("unable to read the saved JavDB session mode")
 	}
-	if encryptedCookie, loadErr := st.LoadIntegrationCredential("javdb_cookie"); loadErr == nil {
-		credentialStored = true
-		if authMode != string(javdb.ModeExclusiveBrowser) && len(javdbEncryptionKey) == 32 {
-			restoreCtx, cancelRestore := context.WithTimeout(context.Background(), 20*time.Second)
-			_, restoreErr := javdbManager.RestoreCookie(restoreCtx, encryptedCookie, javdbEncryptionKey)
-			cancelRestore()
-			credentialRestoreFailed = restoreErr != nil
-		}
-	} else if !errors.Is(loadErr, sql.ErrNoRows) {
-		return errors.New("unable to read the saved JavDB credential")
-	}
-	if authMode == string(javdb.ModeExclusiveBrowser) {
-		if javdbBrowserFactory == nil {
-			browserRestoreFailed = true
-		} else {
-			restoreCtx, cancelRestore := context.WithTimeout(context.Background(), 25*time.Second)
-			browser, openErr := javdbBrowserFactory(restoreCtx)
-			if openErr != nil {
-				browserRestoreFailed = true
-			} else {
-				startupBrowser = browser
-				if navErr := browser.NavigateLogin(restoreCtx); navErr != nil {
-					_ = browser.Close()
-					startupBrowser = nil
-					browserRestoreFailed = true
-				} else if check := javdbManager.CheckBrowserCandidate(restoreCtx, browser); check.Status == javdb.StatusAuthenticated {
-					if installed := javdbManager.ReplaceBrowserSession(restoreCtx, browser); installed.Status == javdb.StatusAuthenticated {
-						browserRestoreFailed = false
-					} else {
-						startupBrowser = nil
-						browserRestoreFailed = true
-					}
-				}
+	if authMode == string(javdb.ModeAppToken) {
+		if encryptedToken, loadErr := st.LoadIntegrationCredential("javdb_app_token"); loadErr == nil {
+			credentialStored = true
+			if len(javdbEncryptionKey) == 32 {
+				restoreCtx, cancelRestore := context.WithTimeout(context.Background(), 20*time.Second)
+				_, restoreErr := javdbManager.RestoreAppToken(restoreCtx, encryptedToken, javdbEncryptionKey)
+				cancelRestore()
+				credentialRestoreFailed = restoreErr != nil
 			}
-			cancelRestore()
+		} else if !errors.Is(loadErr, sql.ErrNoRows) {
+			return errors.New("unable to read the saved JavDB App token")
 		}
 	}
 	metadataRuntime, err := metadatapi.NewRuntime(configuredIntegrations, javdbManager)
@@ -487,7 +364,7 @@ func run() error {
 	releasePoller.SetWorkflowDispatcher(workflowScheduler)
 	releaseDone := make(chan error, 1)
 	go func() { releaseDone <- releasePoller.Run(runtimeCtx) }()
-	handler := httpapi.New(st, httpapi.Options{FileConfig: fileConfig, AdminToken: token, Static: webui.Handler(), Metadata: metadataHandler, MetadataRuntime: metadataRuntime, MediaServer: mediaServers, LocalSearchRoots: []string{fileConfig.ImportRoot, fileConfig.LibraryRoot}, LocalSearchRootLabels: []string{"导入目录", "媒体库"}, JavDB: javdbManager, JavDBEncryptionKey: javdbEncryptionKey, Aria2EncryptionKey: aria2EncryptionKey, JavDBPersistenceAvailable: len(javdbEncryptionKey) == 32, JavDBCredentialStored: credentialStored, JavDBCredentialRestoreFailed: credentialRestoreFailed, JavDBBrowserFactory: javdbBrowserFactory, JavDBBrowserBackend: browserMode, JavDBBrowserSession: startupBrowser, JavDBBrowserRestoreFailed: browserRestoreFailed, JavDBBrowserClearProfile: javdbBrowserClearProfile, Notion: notionManager, JavLibrary: javlibraryManager, Subtitles: subtitleProvider, Magnets: magnets.NewClient(nil), ImageCache: imageCache, IntegrationConfig: configuredIntegrations, IntegrationConfigPersistenceAvailable: len(javdbEncryptionKey) == 32, WorkflowScanTrigger: workflowScheduler, WorkflowCandidateResumer: workflowScheduler, ReleaseWatch: releasePoller})
+	handler := httpapi.New(st, httpapi.Options{FileConfig: fileConfig, AdminToken: token, Static: webui.Handler(), Metadata: metadataHandler, MetadataRuntime: metadataRuntime, MediaServer: mediaServers, LocalSearchRoots: []string{fileConfig.ImportRoot, fileConfig.LibraryRoot}, LocalSearchRootLabels: []string{"导入目录", "媒体库"}, JavDB: javdbManager, JavDBEncryptionKey: javdbEncryptionKey, Aria2EncryptionKey: aria2EncryptionKey, JavDBPersistenceAvailable: len(javdbEncryptionKey) == 32, JavDBCredentialStored: credentialStored, JavDBCredentialRestoreFailed: credentialRestoreFailed, Notion: notionManager, JavLibrary: javlibraryManager, Subtitles: subtitleProvider, Magnets: magnets.NewClient(nil), ImageCache: imageCache, IntegrationConfig: configuredIntegrations, IntegrationConfigPersistenceAvailable: len(javdbEncryptionKey) == 32, WorkflowScanTrigger: workflowScheduler, WorkflowCandidateResumer: workflowScheduler, ReleaseWatch: releasePoller})
 	handler = mountAtBasePath(os.Getenv("AVDA_BASE_PATH"), handler)
 	server := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx }, IdleTimeout: 60 * time.Second}
