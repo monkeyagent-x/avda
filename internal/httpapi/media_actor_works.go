@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"avda/internal/domain"
 	"avda/internal/integrations/javdb"
 	"avda/internal/store"
 )
@@ -61,22 +62,30 @@ func (s *server) mediaActorWorks(w http.ResponseWriter, r *http.Request) {
 		s.writeActorWorksFailure(w, stale, hasStale, "JavDB 演员搜索暂不可用")
 		return
 	}
-	var match *javdb.ActorHit
-	normalized := normalizeActorName(name)
-	for i := range search.Actors {
-		if normalizeActorName(search.Actors[i].Name) != normalized {
-			continue
-		}
-		if match != nil && match.ID != search.Actors[i].ID {
-			s.writeActorWorksFailure(w, stale, hasStale, "JavDB 返回多个同名演员，无法安全确定作品页")
-			return
-		}
-		match = &search.Actors[i]
+	match, ambiguous := matchJavDBActor(search.Actors, name, true)
+	if ambiguous {
+		s.writeActorWorksFailure(w, stale, hasStale, "JavDB 返回多个同名演员，无法安全确定作品页")
+		return
 	}
-	if match == nil && len(search.Actors) == 1 {
-		// Search can return a single canonical spelling for an NFO alias. Use
-		// that only when the result set has no competing actor identity.
-		match = &search.Actors[0]
+	if match == nil {
+		if settings, settingsErr := s.store.Settings(); settingsErr == nil {
+			for _, alias := range actorDirectoryAliasCandidates(name, settings.Processing.ActorDirectoryAliases) {
+				aliasSearch := s.opts.JavDB.SearchActors(r.Context(), alias)
+				if aliasSearch.Status != javdb.StatusAuthenticated {
+					s.writeActorWorksFailure(w, stale, hasStale, "JavDB 演员搜索暂不可用")
+					return
+				}
+				aliasMatch, aliasAmbiguous := matchJavDBActor(aliasSearch.Actors, alias, false)
+				if aliasAmbiguous {
+					s.writeActorWorksFailure(w, stale, hasStale, "JavDB 返回多个同名演员，无法安全确定作品页")
+					return
+				}
+				if aliasMatch != nil {
+					match = aliasMatch
+					break
+				}
+			}
+		}
 	}
 	if match == nil {
 		s.writeActorWorksFailure(w, stale, hasStale, "JavDB 没有找到同名演员")
@@ -99,6 +108,61 @@ func (s *server) mediaActorWorks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	write(w, http.StatusOK, mediaActorWorksResponse{Status: "fresh", Items: filmography.Items, Actor: filmography.Actor, ActorID: filmography.ActorID, CachedAt: now.Format(time.RFC3339)})
+}
+
+func matchJavDBActor(actors []javdb.ActorHit, query string, allowSingleFallback bool) (*javdb.ActorHit, bool) {
+	var match *javdb.ActorHit
+	normalized := normalizeActorName(query)
+	for i := range actors {
+		if normalizeActorName(actors[i].Name) != normalized {
+			continue
+		}
+		if match != nil && match.ID != actors[i].ID {
+			return nil, true
+		}
+		match = &actors[i]
+	}
+	if match == nil && allowSingleFallback && len(actors) == 1 {
+		// Direct search can return a single canonical spelling for an NFO alias.
+		// Keep this only when the result set has no competing actor identity.
+		match = &actors[0]
+	}
+	return match, false
+}
+
+func actorDirectoryAliasCandidates(name string, rules []domain.ActorDirectoryAliasRule) []string {
+	target := normalizeActorName(name)
+	if target == "" || len(rules) == 0 {
+		return nil
+	}
+	seen := map[string]bool{target: true}
+	var candidates []string
+	for _, rule := range rules {
+		group := make([]string, 0, 1+len(rule.Aliases))
+		matched := false
+		for _, raw := range append([]string{rule.Canonical}, rule.Aliases...) {
+			trimmed := strings.TrimSpace(raw)
+			if trimmed == "" {
+				continue
+			}
+			group = append(group, trimmed)
+			if normalizeActorName(trimmed) == target {
+				matched = true
+			}
+		}
+		if !matched {
+			continue
+		}
+		for _, member := range group {
+			norm := normalizeActorName(member)
+			if seen[norm] {
+				continue
+			}
+			seen[norm] = true
+			candidates = append(candidates, member)
+		}
+	}
+	return candidates
 }
 
 func normalizeActorName(value string) string {
