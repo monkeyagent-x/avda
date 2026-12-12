@@ -177,6 +177,104 @@ func TestDownloadMetadataImageCropsLandscapeCoverForPoster(t *testing.T) {
 	}
 }
 
+func TestDownloadMetadataImageUnwrapsJavDBPayload(t *testing.T) {
+	imageBytes := encodeTestJPEG(t, makeWhiteBackdropPortraitFixture(80, 120))
+	landscapeBytes := encodeTestJPEG(t, makeDMMJacketFixture(800, 538))
+	xorWrap := func(raw []byte, key byte) []byte {
+		out := make([]byte, len(raw)+1)
+		out[0] = key
+		for i, value := range raw {
+			out[i+1] = value ^ key
+		}
+		return out
+	}
+	wrapped := xorWrap(imageBytes, 0x3B)
+	wrappedLandscape := xorWrap(landscapeBytes, 0x3B)
+	cases := []struct {
+		name      string
+		payload   []byte
+		header    string
+		wantWidth int
+		wantH     int
+	}{
+		{name: "plain jpeg", payload: imageBytes, header: "image/jpeg", wantWidth: 80, wantH: 120},
+		{name: "xor wrapped without type", payload: wrapped, header: "", wantWidth: 80, wantH: 120},
+		{name: "xor wrapped octet stream", payload: wrapped, header: "application/octet-stream", wantWidth: 80, wantH: 120},
+		{name: "xor wrapped landscape cropped for poster", payload: wrappedLandscape, header: "", wantWidth: 400, wantH: 538},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &http.Client{Transport: imageRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				header := http.Header{}
+				if tc.header != "" {
+					header.Set("Content-Type", tc.header)
+				}
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					Header:        header,
+					ContentLength: int64(len(tc.payload)),
+					Body:          io.NopCloser(bytes.NewReader(tc.payload)),
+					Request:       req,
+				}, nil
+			})}
+			source, err := url.Parse("https://tp.mllsh.com/covers/test.jpg")
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, ext, reason, err := downloadMetadataImageWithClient(context.Background(), client, source, maxImageBytes, nil, "poster")
+			if err != nil || reason != "" || ext != ".jpg" || len(data) == 0 {
+				t.Fatalf("download = (%d, %q, %q, %v)", len(data), ext, reason, err)
+			}
+			decoded, _, decodeErr := image.Decode(bytes.NewReader(data))
+			if decodeErr != nil || decoded.Bounds().Dx() != tc.wantWidth || decoded.Bounds().Dy() != tc.wantH {
+				t.Fatalf("decoded image = %v %v (want %dx%d)", decoded, decodeErr, tc.wantWidth, tc.wantH)
+			}
+		})
+	}
+}
+
+func TestDownloadMetadataImageRejectsNonImageType(t *testing.T) {
+	imageBytes := encodeTestJPEG(t, makeWhiteBackdropPortraitFixture(80, 120))
+	wrappedJPEG := make([]byte, len(imageBytes)+1)
+	wrappedJPEG[0] = 0x3B
+	for i, value := range imageBytes {
+		wrappedJPEG[i+1] = value ^ 0x3B
+	}
+	cases := []struct {
+		name    string
+		header  string
+		payload []byte
+	}{
+		{name: "html with text/html", header: "text/html", payload: []byte("<html>not an image</html>")},
+		{name: "non-image without content type", header: "", payload: []byte("not-an-image-payload")},
+		{name: "mismatched declared png for xor jpeg", header: "image/png", payload: wrappedJPEG},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client := &http.Client{Transport: imageRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				header := http.Header{}
+				if tc.header != "" {
+					header.Set("Content-Type", tc.header)
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     header,
+					Body:       io.NopCloser(bytes.NewReader(tc.payload)),
+					Request:    req,
+				}, nil
+			})}
+			source, err := url.Parse("https://tp.mllsh.com/covers/test.jpg")
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, ext, reason, downloadErr := downloadMetadataImageWithClient(context.Background(), client, source, maxImageBytes, nil, "poster")
+			if downloadErr != nil || reason != "unsupported_type" || len(data) != 0 || ext != "" {
+				t.Fatalf("download = (%d, %q, %q, %v)", len(data), ext, reason, downloadErr)
+			}
+		})
+	}
+}
+
 func TestDownloadMetadataImageRejectsPlaceholders(t *testing.T) {
 	nowPrintingJPEG := encodeTestJPEG(t, makeNowPrintingFixture(800, 538))
 	nowPrintingPNG := encodeTestPNG(t, makeNowPrintingFixture(590, 800))
@@ -241,5 +339,47 @@ func TestDownloadMetadataImageRejectsPlaceholders(t *testing.T) {
 	// 4. White-backdrop colorful portrait cover is NOT falsely rejected.
 	if isPlaceholderImage(makeWhiteBackdropPortraitFixture(400, 538)) {
 		t.Fatal("white-backdrop colorful cover was falsely flagged as placeholder")
+	}
+}
+
+func TestDownloadMetadataImageSetsUserAgentAndReferer(t *testing.T) {
+	imgBytes := encodeTestPNG(t, makeWhiteBackdropPortraitFixture(100, 140))
+	cases := []struct {
+		rawURL      string
+		wantReferer string
+	}{
+		{rawURL: "https://www.javbus.com/pics/cover/5612_b.jpg", wantReferer: "https://www.javbus.com/"},
+		{rawURL: "https://c0.jdbstatic.com/thumbs/12/1234.jpg", wantReferer: "https://javdb.com/"},
+		{rawURL: "https://pics.dmm.co.jp/digital/video/mide00312/mide00312pl.jpg", wantReferer: ""},
+	}
+	for _, tc := range cases {
+		var gotUA, gotReferer string
+		client := &http.Client{
+			Transport: imageRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				gotUA = req.Header.Get("User-Agent")
+				gotReferer = req.Header.Get("Referer")
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					Header:        http.Header{"Content-Type": []string{"image/png"}},
+					ContentLength: int64(len(imgBytes)),
+					Body:          io.NopCloser(bytes.NewReader(imgBytes)),
+					Request:       req,
+				}, nil
+			}),
+		}
+		u, err := url.Parse(tc.rawURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, ext, reason, err := downloadMetadataImageWithClient(context.Background(), client, u, maxImageBytes, nil, "preview")
+		if err != nil || reason != "" || ext != ".png" || len(data) == 0 {
+			t.Fatalf("%s failed: data=%d ext=%q reason=%q err=%v", tc.rawURL, len(data), ext, reason, err)
+		}
+		if gotUA == "" {
+			t.Fatalf("%s missing User-Agent", tc.rawURL)
+		}
+		if gotReferer != tc.wantReferer {
+			t.Fatalf("%s Referer=%q, want %q", tc.rawURL, gotReferer, tc.wantReferer)
+		}
 	}
 }

@@ -97,23 +97,54 @@ func min64(a, b int64) int64 {
 	return b
 }
 
-func imageContentType(header string) string {
+func declaredImageType(header string) (string, string) {
+	header = strings.TrimSpace(header)
+	if header == "" {
+		return "", ""
+	}
 	mediaType, _, err := mime.ParseMediaType(header)
 	if err != nil {
-		return ""
+		return "", "unsupported_type"
 	}
 	switch strings.ToLower(mediaType) {
+	case "", "application/octet-stream":
+		return "", ""
 	case "image/jpeg", "image/jpg":
-		return "jpeg"
+		return "jpeg", ""
 	case "image/png":
-		return "png"
+		return "png", ""
 	case "image/gif":
-		return "gif"
+		return "gif", ""
 	case "image/webp":
-		return "webp"
+		return "webp", ""
 	default:
-		return ""
+		return "", "unsupported_type"
 	}
+}
+
+func unwrapImagePayload(data []byte) ([]byte, string, string) {
+	if actual, ext := sniffImage(data); ext != "" {
+		return data, actual, ext
+	}
+	if len(data) < 4 {
+		return nil, "", ""
+	}
+	// JavDB image CDN prefixes the image with one XOR key byte.
+	key := data[0]
+	var header [12]byte
+	n := min(len(data)-1, len(header))
+	for i := range n {
+		header[i] = data[i+1] ^ key
+	}
+	actual, ext := sniffImage(header[:n])
+	if ext == "" {
+		return nil, "", ""
+	}
+	payload := data[1:]
+	for i := range payload {
+		payload[i] ^= key
+	}
+	return payload, actual, ext
 }
 
 func sniffImage(data []byte) (string, string) {
@@ -128,6 +159,21 @@ func sniffImage(data []byte) (string, string) {
 		return "webp", ".webp"
 	default:
 		return "", ""
+	}
+}
+
+func imageReferer(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	switch {
+	case host == "javbus.com" || strings.HasSuffix(host, ".javbus.com"):
+		return "https://www.javbus.com/"
+	case host == "jdbstatic.com" || strings.HasSuffix(host, ".jdbstatic.com") || host == "javdb.com" || strings.HasSuffix(host, ".javdb.com"):
+		return "https://javdb.com/"
+	default:
+		return ""
 	}
 }
 
@@ -220,6 +266,10 @@ func downloadMetadataImageWithClient(ctx context.Context, client *http.Client, s
 		return nil, "", "invalid_url", nil
 	}
 	req.Header.Set("Accept", "image/jpeg,image/png,image/webp,image/gif")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+	if referer := imageReferer(startURL); referer != "" {
+		req.Header.Set("Referer", referer)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -241,9 +291,9 @@ func downloadMetadataImageWithClient(ctx context.Context, client *http.Client, s
 	if isPlaceholderImageURL(role, finalURL) {
 		return nil, "", "placeholder_image", nil
 	}
-	declared := imageContentType(resp.Header.Get("Content-Type"))
-	if declared == "" {
-		return nil, "", "unsupported_type", nil
+	declared, typeReason := declaredImageType(resp.Header.Get("Content-Type"))
+	if typeReason != "" {
+		return nil, "", typeReason, nil
 	}
 	if resp.ContentLength > limit {
 		return nil, "", "size_limit", nil
@@ -289,11 +339,11 @@ func downloadMetadataImageWithClient(ctx context.Context, client *http.Client, s
 			break
 		}
 	}
-	actual, ext := sniffImage(buf.Bytes())
-	if actual == "" || actual != declared {
+	payload, actual, ext := unwrapImagePayload(buf.Bytes())
+	if actual == "" || (declared != "" && actual != declared) {
 		return nil, "", "unsupported_type", nil
 	}
-	processed, processedExt, procReason := prepareDownloadedArtwork(role, finalURL, buf.Bytes(), ext, true)
+	processed, processedExt, procReason := prepareDownloadedArtwork(role, finalURL, payload, ext, true)
 	if procReason != "" {
 		return nil, "", procReason, nil
 	}
