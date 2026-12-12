@@ -65,10 +65,10 @@ func (s *Store) CreateOperation(in NewOperation) (domain.Operation, error) {
 	var existingID string
 	err = s.withTx(func(tx *sql.Tx) error {
 		if in.IdempotencyKey != "" {
-			var existingKind, existingInput, existingCandidateID, existingWorkContextID string
-			qErr := tx.QueryRow("SELECT id,kind,input_json,workflow_candidate_id,COALESCE(work_context_id,'') FROM operations WHERE idempotency_key=?", in.IdempotencyKey).Scan(&existingID, &existingKind, &existingInput, &existingCandidateID, &existingWorkContextID)
+			var existingKind, existingInput, existingCandidateID, existingWorkContextID, existingRetryOf string
+			qErr := tx.QueryRow("SELECT id,kind,input_json,workflow_candidate_id,COALESCE(work_context_id,''),retry_of FROM operations WHERE idempotency_key=?", in.IdempotencyKey).Scan(&existingID, &existingKind, &existingInput, &existingCandidateID, &existingWorkContextID, &existingRetryOf)
 			if qErr == nil {
-				if existingKind != in.Kind || existingInput != string(in.Input) || existingCandidateID != in.WorkflowCandidateID || existingWorkContextID != in.WorkContextID {
+				if existingKind != in.Kind || existingInput != string(in.Input) || existingCandidateID != in.WorkflowCandidateID || existingWorkContextID != in.WorkContextID || existingRetryOf != in.RetryOf {
 					return ErrIdempotencyConflict
 				}
 				return nil
@@ -374,6 +374,10 @@ func scanWorkbenchOperationSummary(row operationScanner) (domain.Operation, erro
 		}
 	}
 	return item, nil
+}
+
+func (s *Store) GetOperationByIdempotencyKey(key string) (domain.Operation, error) {
+	return scanOperation(s.db.QueryRow(operationFullSelect+" WHERE idempotency_key=?", key))
 }
 
 func (s *Store) GetOperation(id string) (domain.Operation, error) {

@@ -121,7 +121,7 @@ func TestMediaActorWorksUsesActorDirectoryAliasesAndCachesResult(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if resp.Status != "fresh" || resp.Actor != "水卜櫻" || resp.ActorID != "act-sakura" || len(resp.Items) != 1 || resp.Items[0].Number != "MIDE-515" {
+	if resp.Status != "fresh" || resp.Resolution != "configured_alias" || resp.Actor != "水卜櫻" || resp.ActorID != "act-sakura" || len(resp.Items) != 1 || resp.Items[0].Number != "MIDE-515" {
 		t.Fatalf("unexpected response = %+v", resp)
 	}
 	if len(*queries) != 2 || (*queries)[0] != "水卜さくら" || (*queries)[1] != "水卜櫻" {
@@ -137,7 +137,7 @@ func TestMediaActorWorksUsesActorDirectoryAliasesAndCachesResult(t *testing.T) {
 	if err := json.Unmarshal(w2.Body.Bytes(), &cached); err != nil {
 		t.Fatal(err)
 	}
-	if cached.Status != "cached" || len(*queries) != 2 {
+	if cached.Status != "cached" || cached.Resolution != "configured_alias" || len(*queries) != 2 {
 		t.Fatalf("cached = %+v, queries = %v", cached, *queries)
 	}
 
@@ -175,15 +175,15 @@ func TestMediaActorWorksAliasRequiresExactNameAndPreservesAmbiguity(t *testing.T
 	)
 
 	w := req(h, http.MethodGet, "/api/v1/media/actor-works?name="+url.QueryEscape("水卜さくら"), "")
-	if w.Code != http.StatusBadGateway {
-		t.Fatalf("mismatched alias status = %d body = %s, want 502", w.Code, w.Body.String())
+	if w.Code != http.StatusBadGateway || !strings.Contains(w.Body.String(), `"code":"javdb_actor_not_found"`) {
+		t.Fatalf("mismatched alias status = %d body = %s, want 502 javdb_actor_not_found", w.Code, w.Body.String())
 	}
 
 	wAmbiguous := req(h, http.MethodGet, "/api/v1/media/actor-works?name="+url.QueryEscape("同名测试"), "")
 	if wAmbiguous.Code != http.StatusBadGateway {
 		t.Fatalf("ambiguous alias status = %d body = %s, want 502", wAmbiguous.Code, wAmbiguous.Body.String())
 	}
-	if !bytes.Contains(wAmbiguous.Body.Bytes(), []byte("JavDB 返回多个同名演员")) {
-		t.Fatalf("expected ambiguity message, got %s", wAmbiguous.Body.String())
+	if !strings.Contains(wAmbiguous.Body.String(), `"code":"javdb_actor_ambiguous"`) {
+		t.Fatalf("expected ambiguity code, got %s", wAmbiguous.Body.String())
 	}
 }

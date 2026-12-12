@@ -3,6 +3,8 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -40,6 +42,7 @@ type libraryRescrapePreviewInput struct {
 	Overrides        map[string]metadata.Override `json:"overrides,omitempty"`
 	Normalization    metadata.NormalizationRules  `json:"normalization"`
 	Options          files.RescrapeOptions        `json:"options"`
+	RequestDigest    string                       `json:"request_digest,omitempty"`
 }
 
 type libraryRescrapePreviewResult struct {
@@ -56,8 +59,8 @@ type libraryRescrapeApplyInput struct {
 }
 
 func (s *server) createLibraryRescrapePreviewOperation(w http.ResponseWriter, r *http.Request) {
-	if s.opts.Metadata == nil {
-		fail(w, http.StatusServiceUnavailable, "metadata_unavailable", "元数据适配器不可用")
+	key, validKey := libraryRescrapeIdempotencyKey(w, r)
+	if !validKey {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
@@ -87,6 +90,32 @@ func (s *server) createLibraryRescrapePreviewOperation(w http.ResponseWriter, r 
 	normalizedNumber := metadata.NormalizeNumber(request.Number)
 	if err := metadata.ValidateQuery(metadata.MetadataQuery{MediaType: "jav", Number: normalizedNumber}); err != nil {
 		fail(w, http.StatusBadRequest, "invalid_request", "请提供有效的作品编号")
+		return
+	}
+	includeNFO := request.IncludeNFO == nil || *request.IncludeNFO
+	includePoster := request.IncludePoster == nil || *request.IncludePoster
+	includeCover := request.IncludeCover == nil || *request.IncludeCover
+	var requestDigest string
+	if key != "" {
+		request.Root = "library"
+		request.Number = normalizedNumber
+		request.WorkContextID = strings.TrimSpace(request.WorkContextID)
+		request.TargetPath = normalizeTargetPathKey(request.TargetPath)
+		request.MetaTubeUpstream = strings.TrimSpace(request.MetaTubeUpstream)
+		request.IncludeNFO, request.IncludePoster, request.IncludeCover = &includeNFO, &includePoster, &includeCover
+		canonical, err := json.Marshal(request)
+		if err != nil {
+			fail(w, http.StatusBadRequest, "invalid_request", "重新刮削请求参数格式不正确")
+			return
+		}
+		digest := sha256.Sum256(canonical)
+		requestDigest = hex.EncodeToString(digest[:])
+		if s.replayLibraryRescrapePreview(w, key, "", requestDigest) {
+			return
+		}
+	}
+	if s.opts.Metadata == nil {
+		fail(w, http.StatusServiceUnavailable, "metadata_unavailable", "元数据适配器不可用")
 		return
 	}
 	if err := validateWorkContextIdentity(s.store, request.WorkContextID, normalizedNumber); err != nil {
@@ -126,9 +155,6 @@ func (s *server) createLibraryRescrapePreviewOperation(w http.ResponseWriter, r 
 		return
 	}
 
-	includeNFO := request.IncludeNFO == nil || *request.IncludeNFO
-	includePoster := request.IncludePoster == nil || *request.IncludePoster
-	includeCover := request.IncludeCover == nil || *request.IncludeCover
 	if !includeNFO && !includePoster && !includeCover {
 		fail(w, http.StatusBadRequest, "invalid_request", "请至少选择一项要更新的元数据文件（NFO、海报或横版图）")
 		return
@@ -155,7 +181,7 @@ func (s *server) createLibraryRescrapePreviewOperation(w http.ResponseWriter, r 
 		Output:        fileReq.Output,
 	}
 
-	input, err := json.Marshal(libraryRescrapePreviewInput{
+	input := libraryRescrapePreviewInput{
 		WorkContextID:    strings.TrimSpace(request.WorkContextID),
 		Root:             "library",
 		TargetPath:       validatedPath,
@@ -165,26 +191,133 @@ func (s *server) createLibraryRescrapePreviewOperation(w http.ResponseWriter, r 
 		Overrides:        request.Overrides,
 		Normalization:    settings.Processing.Normalization,
 		Options:          opts,
-	})
+		RequestDigest:    requestDigest,
+	}
+	s.enqueueLibraryRescrapePreview(w, key, "", input)
+}
+
+func libraryRescrapeIdempotencyKey(w http.ResponseWriter, r *http.Request) (string, bool) {
+	key := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if len(key) > 256 {
+		fail(w, http.StatusBadRequest, "invalid_idempotency_key", "Idempotency-Key 太长")
+		return "", false
+	}
+	return key, true
+}
+
+func (s *server) replayLibraryRescrapePreview(w http.ResponseWriter, key, retryOf, requestDigest string) bool {
+	operation, err := s.store.GetOperationByIdempotencyKey(key)
+	if errorsIsNotFound(err) {
+		return false
+	}
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "operation_store_failed", "无法读取重新刮削预览操作")
+		return true
+	}
+	var existing libraryRescrapePreviewInput
+	if operation.Kind != "library.rescrape_preview" || operation.RetryOf != retryOf ||
+		(retryOf == "" && (json.Unmarshal(operation.Input, &existing) != nil || existing.RequestDigest != requestDigest)) {
+		fail(w, http.StatusConflict, "idempotency_conflict", "Idempotency-Key 已用于不同请求")
+		return true
+	}
+	s.acceptLibraryRescrapePreview(w, operation)
+	return true
+}
+
+func (s *server) enqueueLibraryRescrapePreview(w http.ResponseWriter, key, retryOf string, input libraryRescrapePreviewInput) {
+	encoded, err := json.Marshal(input)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "operation_store_failed", "无法保存重新刮削预览参数")
 		return
 	}
-
 	operation, err := s.store.CreateOperation(store.NewOperation{
-		Kind:          "library.rescrape_preview",
-		MediaKey:      normalizedNumber,
-		WorkContextID: strings.TrimSpace(request.WorkContextID),
-		Input:         input,
-		MaxAttempts:   1,
+		Kind:           "library.rescrape_preview",
+		MediaKey:       input.Number,
+		WorkContextID:  input.WorkContextID,
+		RetryOf:        retryOf,
+		IdempotencyKey: key,
+		Input:          encoded,
+		MaxAttempts:    1,
 	})
 	if err != nil {
+		if errors.Is(err, store.ErrIdempotencyConflict) && s.replayLibraryRescrapePreview(w, key, retryOf, input.RequestDigest) {
+			return
+		}
 		fail(w, http.StatusInternalServerError, "operation_store_failed", "无法创建重新刮削预览操作")
 		return
 	}
-	go s.executeOperation(operation.ID, input)
+	s.acceptLibraryRescrapePreview(w, operation)
+}
+
+func (s *server) acceptLibraryRescrapePreview(w http.ResponseWriter, operation domain.Operation) {
+	if operation.Status == "pending" {
+		go s.executeOperation(operation.ID, operation.Input)
+	}
 	w.Header().Set("Location", "/api/v1/operations/"+operation.ID)
 	write(w, http.StatusAccepted, map[string]any{"operation": operation})
+}
+
+func (s *server) retryLibraryRescrapeApply(w http.ResponseWriter, r *http.Request, previous domain.Operation) {
+	key, validKey := libraryRescrapeIdempotencyKey(w, r)
+	if !validKey || (key != "" && s.replayLibraryRescrapePreview(w, key, previous.ID, "")) {
+		return
+	}
+	var applied libraryRescrapeApplyInput
+	if json.Unmarshal(previous.Input, &applied) != nil || applied.PreviewOperationID == "" || applied.Plan.Version == "" {
+		fail(w, http.StatusConflict, "operation_not_retryable", "无法读取原重新刮削计划，请检查当前文件后手动重新预览")
+		return
+	}
+
+	opts := applied.Options
+	if previous.Status != "failed" || previous.ErrorCode != "stale_plan" {
+		var receipt files.RescrapeReceipt
+		if !((previous.Status == "needs_review" && previous.ErrorCode == "partial_success") ||
+			(previous.Status == "failed" && previous.ErrorCode == "rescrape_apply_failed")) ||
+			json.Unmarshal(previous.Result, &receipt) != nil || receipt.PlanVersion != applied.Plan.Version {
+			fail(w, http.StatusConflict, "operation_not_retryable", "此操作缺少可恢复的失败结果，请检查当前文件后手动重新预览")
+			return
+		}
+		failedRoles := make(map[string]bool, 3)
+		for _, result := range receipt.Results {
+			if result.Status == "failed" {
+				failedRoles[result.Role] = true
+			}
+		}
+		opts.IncludeNFO = opts.IncludeNFO && failedRoles["nfo"]
+		opts.IncludePoster = opts.IncludePoster && failedRoles["poster"]
+		opts.IncludeCover = opts.IncludeCover && failedRoles["landscape"]
+		if !opts.IncludeNFO && !opts.IncludePoster && !opts.IncludeCover {
+			fail(w, http.StatusConflict, "operation_not_retryable", "没有可重新预览的失败文件项")
+			return
+		}
+	}
+
+	preview, err := s.store.GetOperation(applied.PreviewOperationID)
+	if err != nil {
+		if errorsIsNotFound(err) {
+			fail(w, http.StatusConflict, "preview_invalid", "找不到原重新刮削预览")
+		} else {
+			fail(w, http.StatusInternalServerError, "operation_store_failed", "无法读取原重新刮削预览")
+		}
+		return
+	}
+	var input libraryRescrapePreviewInput
+	if preview.Kind != "library.rescrape_preview" || json.Unmarshal(preview.Input, &input) != nil {
+		fail(w, http.StatusConflict, "preview_invalid", "无法读取原重新刮削预览参数")
+		return
+	}
+	if err := validateWorkContextIdentity(s.store, previous.WorkContextID, input.Number); err != nil {
+		fail(w, http.StatusConflict, "work_context_mismatch", "作品工作台编号已变化或上下文不可用，请刷新工作台后重试")
+		return
+	}
+	if s.opts.Metadata == nil {
+		fail(w, http.StatusServiceUnavailable, "metadata_unavailable", "元数据适配器不可用")
+		return
+	}
+	input.Options = opts
+	input.WorkContextID = previous.WorkContextID
+	input.RequestDigest = ""
+	s.enqueueLibraryRescrapePreview(w, key, previous.ID, input)
 }
 
 func (s *server) createLibraryRescrapeApplyOperation(w http.ResponseWriter, r *http.Request, preview domain.Operation, confirmation struct {
@@ -331,8 +464,9 @@ func (s *server) runLibraryRescrapePreviewItem(parent context.Context, cfg files
 	}
 
 	var parsed struct {
-		Metadata    metadata.Metadata `json:"metadata"`
-		NeedsReview bool              `json:"needs_review"`
+		Metadata    metadata.Metadata          `json:"metadata"`
+		NeedsReview bool                       `json:"needs_review"`
+		Differences map[string]json.RawMessage `json:"differences"`
 	}
 	if err := json.Unmarshal(rawMetadata, &parsed); err != nil {
 		return "failed", "lookup_failed", "元数据响应无法解析", files.RescrapePlan{}, rawMetadata
@@ -351,8 +485,10 @@ func (s *server) runLibraryRescrapePreviewItem(parent context.Context, cfg files
 		}
 		return "failed", code, planErr.Error(), files.RescrapePlan{}, nil
 	}
-	if parsed.NeedsReview {
-		plan.Warnings = append(plan.Warnings, "不同元数据来源之间存在字段差异；请核对下方的 NFO 与图片预览后再决定是否提交。")
+	if len(parsed.Differences) > 0 {
+		plan.Warnings = append(plan.Warnings, "元数据来源提供了不同的字段值，请核对差异后再确认。")
+	} else if parsed.NeedsReview {
+		plan.Warnings = append(plan.Warnings, "元数据查询需要核对，请检查来源与预览内容。")
 	}
 
 	encoded, err := json.Marshal(libraryRescrapePreviewResult{

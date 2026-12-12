@@ -39,8 +39,25 @@ AVDA 提供只读 MCP 服务器 `avda-mcp` 和 Skills 管理工具 `avda-skills`
 | `avda_list_workflows` | 列出已配置的工作流与步骤摘要，隐藏私有配置和敏感路径 |
 | `avda_list_workflow_runs` | 列出近期工作流运行记录，可按 `workflow_id` 过滤 |
 | `avda_get_workflow_run` | 查看单次工作流运行的候选列表、当前步骤、待确认状态与报错 |
-| `avda_get_operation` | 读取单项操作的状态、进度与脱敏错误，不返回完整输入和结果快照 |
+| `avda_get_operation` | 读取操作状态、进度、错误代码、元数据来源及单部重新刮削的文件结果 |
 | `avda_get_work_context` | 读取作品上下文及相对根路径的媒体文件引用 |
+
+### 核对单部重新刮削
+
+使用 `avda_get_operation` 查询预览或提交的操作编号。`operation.metadata` 提供作品信息、字段来源、差异涉及的来源及各适配器的查询结果。`operation.rescrape.assets` 按文件项报告角色、状态、保留已有文件的标记及已保存文件的摘要。`operation.rescrape.preview_operation_id` 指向提交使用的预览，`operation.retry_of` 指向恢复前的提交。MCP 返回摘要，并省略快照、文件路径、外部 URL 和原始错误文本。
+
+`operation.next_action.kind` 指出可采取的下一步。
+
+| 值 | 处理方式 |
+| --- | --- |
+| `poll_operation` | 使用 `operation_id` 再次读取操作状态 |
+| `preview_failed_roles` | 在 AVDA 中仅预览 `roles` 指定的失败文件角色 |
+| `create_fresh_preview` | 在 AVDA 中以当前目录快照和原文件角色生成新预览 |
+| `review_and_confirm_preview` | 核对新预览，并在 AVDA 中确认 `plan_version` |
+| `complete` | 根据文件结果报告完成情况 |
+| `inspect_in_avda` | 在 AVDA 中检查阻断项或当前文件状态 |
+
+MCP 只提供状态和建议。具备写入权限的客户端可使用 [单部重新刮削 HTTP API](api.md#单部重新刮削) 发起恢复，并在核对新版预览后提交确认。
 
 ## 使用 avda-skills 管理内置 Skills
 

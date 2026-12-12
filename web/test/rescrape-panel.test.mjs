@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   buildRescrapePreviewPayload,
   extractMetaTubeCandidates,
+  rescrapeRecoveryLabel,
   resolveEnabledAdapters,
 } from "../src/rescrapeHelpers.ts";
 
@@ -78,4 +79,13 @@ test("buildRescrapePreviewPayload includes metatube_upstream only when metatube 
     includeCover: true,
   });
   assert.equal("metatube_upstream" in withoutMetaTube, false);
+});
+
+test("single rescrape recovery asks for a fresh preview with evidence-backed scope", () => {
+  const failedAssets = { results: [{ role: "poster", status: "saved" }, { role: "landscape", status: "failed" }] };
+  assert.equal(rescrapeRecoveryLabel({ status: "needs_review", error_code: "partial_success" }, failedAssets), "仅预览失败项");
+  assert.equal(rescrapeRecoveryLabel({ status: "failed", error_code: "rescrape_apply_failed" }, failedAssets), "仅预览失败项");
+  assert.equal(rescrapeRecoveryLabel({ status: "failed", error_code: "stale_plan" }, null), "按当前文件重新预览");
+  assert.equal(rescrapeRecoveryLabel({ status: "failed", error_code: "rescrape_apply_failed" }, null), "");
+  assert.equal(rescrapeRecoveryLabel({ status: "succeeded" }, failedAssets), "");
 });

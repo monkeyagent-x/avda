@@ -14,9 +14,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"avda/internal/domain"
 	"avda/internal/files"
 	"avda/internal/metadata"
 	"avda/internal/metadatapi"
@@ -112,7 +114,17 @@ func rescrapeTestServer(t *testing.T, downloader files.ImageDownloader) (http.Ha
 			}
 		}
 		cs, _ := registry["r18dev"].Lookup(r.Context(), metadata.MetadataQuery{MediaType: "jav", Number: "IPX-535"})
-		write(w, http.StatusOK, map[string]any{"metadata": cs[0].Metadata, "needs_review": false})
+		result := metadata.Result{
+			Metadata:   cs[0].Metadata,
+			Provenance: map[string]metadata.Source{"title": cs[0].Source},
+		}
+		if len(input.Adapters) == 2 {
+			result.Differences = map[string][]metadata.FieldAlternative{"title": {
+				{Value: cs[0].Metadata.Title, Source: cs[0].Source},
+				{Value: "Alternate source title", Source: metadata.Source{Adapter: "dmm", Upstream: "FANZA"}},
+			}}
+		}
+		write(w, http.StatusOK, result)
 	})
 
 	h := testServer(t, Options{
@@ -265,71 +277,184 @@ func TestLibraryRescrapeAPIValidationAndEndToEnd(t *testing.T) {
 	}
 }
 
+func rescrapeHTTP(h http.Handler, method, path, body, key string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer test-secret")
+	req.Header.Set("Content-Type", "application/json")
+	if key != "" {
+		req.Header.Set("Idempotency-Key", key)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	return w
+}
+
+func rescrapeResponse(t *testing.T, w *httptest.ResponseRecorder, status int) domain.Operation {
+	t.Helper()
+	var response struct{ Operation domain.Operation }
+	if w.Code != status || json.Unmarshal(w.Body.Bytes(), &response) != nil || response.Operation.ID == "" {
+		t.Fatalf("operation response = %d %s, want %d", w.Code, w.Body.String(), status)
+	}
+	return response.Operation
+}
+
+func waitRescrape(t *testing.T, h http.Handler, id string) domain.Operation {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(15 * time.Millisecond) {
+		op := rescrapeResponse(t, rescrapeHTTP(h, http.MethodGet, "/api/v1/operations/"+id, "", ""), http.StatusOK)
+		if op.Status != "pending" && op.Status != "running" {
+			return op
+		}
+	}
+	t.Fatalf("operation %s timed out", id)
+	return domain.Operation{}
+}
+
 func TestLibraryRescrapeAPIPartialSuccessAndConcurrentStale(t *testing.T) {
 	jacketJPG := makeHTTPTestJacketJPEG(t)
-	dl := func(_ context.Context, _ string, _ int64, _ time.Duration, _ files.ProgressFunc, role string) ([]byte, string, string, error) {
+	var coverAttempts, posterAttempts atomic.Int32
+	download := func(_ context.Context, _ string, _ int64, _ time.Duration, _ files.ProgressFunc, role string) ([]byte, string, string, error) {
 		if role == "poster" {
-			return jacketJPG, ".jpg", "", nil
+			posterAttempts.Add(1)
+		} else if coverAttempts.Add(1) <= 2 {
+			return nil, "", "http_status", nil
 		}
-		return nil, "", "http_status", nil
+		return jacketJPG, ".jpg", "", nil
 	}
-	h, workDir, targetRel := rescrapeTestServer(t, dl)
-	call := func(method, path, body string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(method, path, strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer test-secret")
-		req.Header.Set("Content-Type", "application/json")
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, req)
-		return w
+	h, workDir, targetRel := rescrapeTestServer(t, download)
+	create := func(route, body, key string) domain.Operation {
+		return rescrapeResponse(t, rescrapeHTTP(h, http.MethodPost, "/api/v1/operations/"+route, body, key), http.StatusAccepted)
 	}
-	waitOp := func(id string) map[string]any {
-		deadline := time.Now().Add(5 * time.Second)
-		for time.Now().Before(deadline) {
-			w := call(http.MethodGet, "/api/v1/operations/"+id, "")
-			var payload map[string]any
-			_ = json.Unmarshal(w.Body.Bytes(), &payload)
-			op := payload["operation"].(map[string]any)
-			st := op["status"].(string)
-			if st != "pending" && st != "running" {
-				return op
+	plan := func(op domain.Operation) libraryRescrapePreviewResult {
+		t.Helper()
+		var result libraryRescrapePreviewResult
+		if op.Status != "succeeded" || json.Unmarshal(op.Result, &result) != nil || result.Version == "" {
+			t.Fatalf("invalid preview operation: %s %s %s", op.Status, op.ErrorCode, op.Result)
+		}
+		return result
+	}
+	apply := func(id, version string) domain.Operation {
+		op := create(id+"/apply", `{"plan_version":"`+version+`","confirmed":true}`, "")
+		return waitRescrape(t, h, op.ID)
+	}
+
+	preview := create("library-rescrape-preview", `{"root":"library","target_path":"`+targetRel+`","number":"IPX-535","adapters":["r18dev","dmm"]}`, "")
+	original := plan(waitRescrape(t, h, preview.ID))
+	if len(original.Warnings) == 0 || !strings.Contains(string(original.MetadataResult), "Alternate source title") {
+		t.Fatalf("source conflict evidence missing: %s %v", original.MetadataResult, original.Warnings)
+	}
+	nfo := filepath.Join(workDir, "IPX-535.nfo")
+	if err := os.WriteFile(nfo, []byte("<movie><title>Changed Externally</title></movie>"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	stale := apply(preview.ID, original.Version)
+	if stale.Status != "failed" || stale.ErrorCode != "stale_plan" || posterAttempts.Load() != 0 || coverAttempts.Load() != 0 {
+		t.Fatalf("expected stale plan before downloading, got %s %s", stale.Status, stale.ErrorCode)
+	}
+
+	fresh := create(stale.ID+"/retry", "", "recover-stale")
+	freshPlan := plan(waitRescrape(t, h, fresh.ID))
+	if fresh.Kind != "library.rescrape_preview" || fresh.RetryOf != stale.ID || freshPlan.Version == original.Version || !strings.Contains(freshPlan.NFODiff.BeforeContent, "Changed Externally") {
+		t.Fatalf("stale recovery did not preview current files: %s %s %+v", fresh.Kind, fresh.RetryOf, freshPlan.NFODiff)
+	}
+	partial := apply(fresh.ID, freshPlan.Version)
+	if partial.Status != "needs_review" || partial.ErrorCode != "partial_success" || posterAttempts.Load() != 1 {
+		t.Fatalf("expected partial success, got %s %s %s", partial.Status, partial.ErrorCode, partial.Result)
+	}
+
+	landscape := filepath.Join(workDir, "IPX-535-landscape.jpg")
+	if old, _ := os.ReadFile(landscape); string(old) != "old-landscape" {
+		t.Fatal("failed landscape did not keep the existing file")
+	}
+	if err := os.WriteFile(landscape, []byte("externally replaced landscape"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	posterDigest := sha256File(t, filepath.Join(workDir, "IPX-535-poster.jpg"))
+	nfoDigest := sha256File(t, nfo)
+	mediaDigest := sha256File(t, filepath.Join(workDir, "IPX-535.strm"))
+
+	recovery := create(partial.ID+"/retry", "", "recover-landscape")
+	if replay := create(partial.ID+"/retry", "", "recover-landscape"); replay.ID != recovery.ID {
+		t.Fatalf("recovery request replay created %s and %s", recovery.ID, replay.ID)
+	}
+	conflict := rescrapeHTTP(h, http.MethodPost, "/api/v1/operations/"+stale.ID+"/retry", "", "recover-landscape")
+	if conflict.Code != http.StatusConflict || !strings.Contains(conflict.Body.String(), "idempotency_conflict") {
+		t.Fatalf("recovery key accepted a different apply: %d %s", conflict.Code, conflict.Body.String())
+	}
+	recoveryPlan := plan(waitRescrape(t, h, recovery.ID))
+	if recovery.Kind != "library.rescrape_preview" || recovery.RetryOf != partial.ID || recoveryPlan.Version == freshPlan.Version || recoveryPlan.NFODiff.Status != "skip" ||
+		len(recoveryPlan.Images) != 2 || recoveryPlan.Images[0].Status != "skip" || recoveryPlan.Images[1].Status != "update" || recoveryPlan.Images[1].ExistingSize != int64(len("externally replaced landscape")) {
+		t.Fatalf("partial recovery did not preview only current landscape: %s %s %+v", recovery.Kind, recovery.RetryOf, recoveryPlan.Images)
+	}
+	if data, _ := os.ReadFile(landscape); string(data) != "externally replaced landscape" || coverAttempts.Load() != 1 {
+		t.Fatal("recovery preview modified the existing landscape or downloaded artwork")
+	}
+	oldVersion := rescrapeHTTP(h, http.MethodPost, "/api/v1/operations/"+recovery.ID+"/apply", `{"plan_version":"`+freshPlan.Version+`","confirmed":true}`, "")
+	if oldVersion.Code != http.StatusConflict || !strings.Contains(oldVersion.Body.String(), "stale_plan") {
+		t.Fatalf("recovery accepted an older confirmation: %d %s", oldVersion.Code, oldVersion.Body.String())
+	}
+	failed := apply(recovery.ID, recoveryPlan.Version)
+	if failed.Status != "failed" || failed.ErrorCode != "rescrape_apply_failed" {
+		t.Fatalf("single failed role should keep recovery evidence: %s %s %s", failed.Status, failed.ErrorCode, failed.Result)
+	}
+	finalPreview := create(failed.ID+"/retry", "", "recover-landscape-again")
+	finalPlan := plan(waitRescrape(t, h, finalPreview.ID))
+	final := apply(finalPreview.ID, finalPlan.Version)
+	var receipt files.RescrapeReceipt
+	if final.Status != "succeeded" || json.Unmarshal(final.Result, &receipt) != nil || len(receipt.Results) != 3 || coverAttempts.Load() != 3 || posterAttempts.Load() != 1 {
+		t.Fatalf("unexpected recovery result: %s %s, cover downloads %d, poster downloads %d", final.Status, final.Result, coverAttempts.Load(), posterAttempts.Load())
+	}
+	for _, result := range receipt.Results {
+		want := "skipped"
+		if result.Role == "landscape" {
+			want = "saved"
+			if result.SHA256 != sha256File(t, landscape) {
+				t.Fatalf("saved landscape digest does not match disk: %+v", result)
 			}
-			time.Sleep(15 * time.Millisecond)
 		}
-		t.Fatalf("operation %s timed out", id)
-		return nil
+		if result.Status != want {
+			t.Fatalf("unexpected asset outcome: %+v", result)
+		}
 	}
-
-	// Preview 1 -> concurrent modification before apply -> fails with stale_plan.
-	w := call(http.MethodPost, "/api/v1/operations/library-rescrape-preview", `{"root":"library","target_path":"`+targetRel+`","number":"IPX-535","adapters":["r18dev"]}`)
-	var c1 struct{ Operation struct{ ID string } }
-	_ = json.Unmarshal(w.Body.Bytes(), &c1)
-	p1 := waitOp(c1.Operation.ID)
-	v1 := p1["result"].(map[string]any)["version"].(string)
-
-	_ = os.WriteFile(filepath.Join(workDir, "IPX-535.nfo"), []byte("<movie><title>Changed Externally</title></movie>"), 0644)
-	w = call(http.MethodPost, "/api/v1/operations/"+c1.Operation.ID+"/apply", `{"plan_version":"`+v1+`","confirmed":true}`)
-	var a1 struct{ Operation struct{ ID string } }
-	_ = json.Unmarshal(w.Body.Bytes(), &a1)
-	a1Done := waitOp(a1.Operation.ID)
-	if a1Done["status"] != "failed" || a1Done["error_code"] != "stale_plan" {
-		t.Fatalf("expected stale_plan failure, got %v", a1Done)
+	if sha256File(t, filepath.Join(workDir, "IPX-535-poster.jpg")) != posterDigest || sha256File(t, nfo) != nfoDigest || sha256File(t, filepath.Join(workDir, "IPX-535.strm")) != mediaDigest {
+		t.Fatal("recovery changed an already applied or preserved file")
 	}
+}
 
-	// Fresh preview -> partial success apply (poster + NFO succeed, landscape fails -> needs_review partial_success).
-	w = call(http.MethodPost, "/api/v1/operations/library-rescrape-preview", `{"root":"library","target_path":"`+targetRel+`","number":"IPX-535","adapters":["r18dev"]}`)
-	var c2 struct{ Operation struct{ ID string } }
-	_ = json.Unmarshal(w.Body.Bytes(), &c2)
-	p2 := waitOp(c2.Operation.ID)
-	v2 := p2["result"].(map[string]any)["version"].(string)
-
-	w = call(http.MethodPost, "/api/v1/operations/"+c2.Operation.ID+"/apply", `{"plan_version":"`+v2+`","confirmed":true}`)
-	var a2 struct{ Operation struct{ ID string } }
-	_ = json.Unmarshal(w.Body.Bytes(), &a2)
-	a2Done := waitOp(a2.Operation.ID)
-	if a2Done["status"] != "needs_review" || a2Done["error_code"] != "partial_success" {
-		t.Fatalf("expected partial_success needs_review, got %v", a2Done)
+func TestLibraryRescrapePreviewIdempotency(t *testing.T) {
+	h, workDir, targetRel := rescrapeTestServer(t, nil)
+	const route = "/api/v1/operations/library-rescrape-preview"
+	body := `{"root":"library","target_path":"` + targetRel + `","number":"IPX-535","adapters":["r18dev"]}`
+	results := make(chan *httptest.ResponseRecorder, 2)
+	for range 2 {
+		go func() { results <- rescrapeHTTP(h, http.MethodPost, route, body, "one-preview") }()
 	}
-	if oldLandscape, _ := os.ReadFile(filepath.Join(workDir, "IPX-535-landscape.jpg")); string(oldLandscape) != "old-landscape" {
-		t.Fatalf("failed landscape did not keep existing file")
+	first := <-results
+	op := rescrapeResponse(t, first, http.StatusAccepted)
+	if second := rescrapeResponse(t, <-results, http.StatusAccepted); second.ID != op.ID {
+		t.Fatalf("concurrent submissions created %s and %s", op.ID, second.ID)
+	}
+	if finished := waitRescrape(t, h, op.ID); finished.Status != "succeeded" || finished.Attempts != 1 {
+		t.Fatalf("preview did not run once: %s, attempts %d", finished.Status, finished.Attempts)
+	}
+	if err := os.Rename(workDir, workDir+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	canonical := `{"root":"library","target_path":"` + targetRel + `/.","number":" ipx-535 ","adapters":["r18dev"],"include_nfo":true}`
+	replay := rescrapeHTTP(h, http.MethodPost, route, canonical, "one-preview")
+	if item := rescrapeResponse(t, replay, http.StatusAccepted); item.ID != op.ID || replay.Header().Get("Location") != first.Header().Get("Location") {
+		t.Fatalf("replay did not return the stored preview: %s %s", item.ID, replay.Header().Get("Location"))
+	}
+	for _, tc := range []struct {
+		key, body, code string
+		status          int
+	}{
+		{"one-preview", strings.Replace(body, "r18dev", "dmm", 1), "idempotency_conflict", http.StatusConflict},
+		{strings.Repeat("x", 257), body, "invalid_idempotency_key", http.StatusBadRequest},
+	} {
+		w := rescrapeHTTP(h, http.MethodPost, route, tc.body, tc.key)
+		if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.code) {
+			t.Fatalf("request = %d %s, want %d %s", w.Code, w.Body.String(), tc.status, tc.code)
+		}
 	}
 }

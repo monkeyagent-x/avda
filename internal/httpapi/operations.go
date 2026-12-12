@@ -612,22 +612,7 @@ func (s *server) retryOperation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if previous.Kind == "library.rescrape_apply" {
-		if previous.Status != "failed" || previous.ErrorCode == "stale_plan" || previous.ErrorCode == "blocked_plan" || previous.ErrorCode == "library_directory_not_found" || previous.ErrorCode == "non_library_path" || previous.ErrorCode == "metadata_invalid" {
-			fail(w, http.StatusConflict, "operation_not_retryable", "此重新刮削提交必须重新生成预览；只有可恢复的失败支持手动重试")
-			return
-		}
-		operation, retryErr := s.store.RetryOperation(previous.ID)
-		if retryErr != nil {
-			if errors.Is(retryErr, store.ErrOperationConflict) {
-				fail(w, http.StatusConflict, "operation_not_retryable", "只有失败的重新刮削提交可以手动恢复")
-			} else {
-				fail(w, http.StatusInternalServerError, "operation_store_failed", "无法保存重新刮削恢复操作")
-			}
-			return
-		}
-		go s.executeOperation(operation.ID, operation.Input)
-		w.Header().Set("Location", "/api/v1/operations/"+operation.ID)
-		write(w, http.StatusAccepted, map[string]any{"operation": operation})
+		s.retryLibraryRescrapeApply(w, r, previous)
 		return
 	}
 	if previous.Kind == "library.rescrape_batch_preview" || previous.Kind == "library.rescrape_batch_apply" {
@@ -668,8 +653,12 @@ func (s *server) retryOperation(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) executeOperation(id string, input []byte) {
-	ctx, cancel := context.WithCancel(context.Background())
 	s.operationCancelMu.Lock()
+	if s.operationCancels[id] != nil {
+		s.operationCancelMu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
 	s.operationCancels[id] = cancel
 	s.operationCancelMu.Unlock()
 	defer func() {

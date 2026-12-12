@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { request, requestBlob, type Adapter, type Operation, type OperationEvent, type RescrapeImagePlan, type RescrapePlan, type RescrapeReceipt, type Settings } from "./api";
 import { AppIcon } from "./AppIcon";
 import CachedExternalImage from "./CachedExternalImage";
-import { buildRescrapePreviewPayload, extractMetaTubeCandidates, resolveEnabledAdapters } from "./rescrapeHelpers";
+import { MetadataSourceLink } from "./MetadataSourceLink";
+import { buildRescrapePreviewPayload, extractMetaTubeCandidates, rescrapeRecoveryLabel, resolveEnabledAdapters } from "./rescrapeHelpers";
 import { Button, Checkbox, Input, Select } from "./ui";
 
 const defaultMetaTubeUpstreams = ["JavBus", "DMM", "FANZA", "JavDB", "Jav321", "MGStage"];
@@ -37,7 +38,7 @@ const imageStatusLabel: Record<string, string> = {
 const receiptStatusLabel: Record<string, string> = {
   saved: "已更新",
   unchanged: "无变化",
-  failed: "失败（已保留旧文件）",
+  failed: "失败",
   skipped: "已跳过",
 };
 
@@ -128,6 +129,8 @@ function RescrapeImageDiffCard({ image }: { image: RescrapeImagePlan }) {
 
 export function LibraryRescrapeDiffView({ plan }: { plan: RescrapePlan }) {
   const nfo = plan.nfo_diff;
+  const metadata = plan.metadata_result;
+  const differences = Object.entries(metadata?.differences ?? {});
   return (
     <div className="rescrape-diff-view">
       <div className="rescrape-meta-summary">
@@ -135,6 +138,25 @@ export function LibraryRescrapeDiffView({ plan }: { plan: RescrapePlan }) {
         <div><span>作品编号</span><strong>{plan.identity}</strong></div>
         {plan.metadata?.title ? <div><span>新元数据标题</span><span>{String(plan.metadata.title)}</span></div> : null}
       </div>
+
+      {differences.length > 0 && (
+        <details className="operation-result-note" open>
+          <summary>元数据来源差异（{differences.length} 个字段）</summary>
+          <dl>
+            {differences.map(([field, alternatives]) => {
+              const selectedSource = metadata?.provenance?.[field];
+              return (
+                <div key={field} className="break-words">
+                  <dt><code>{field}</code>{selectedSource && <> · 采用 <MetadataSourceLink source={selectedSource} /></>}</dt>
+                  <dd><ul>{alternatives.map(({ source, value }, index) => (
+                    <li key={index}><MetadataSourceLink source={source} /> · {typeof value === "string" ? value : JSON.stringify(value)}</li>
+                  ))}</ul></dd>
+                </div>
+              );
+            })}
+          </dl>
+        </details>
+      )}
 
       {!!plan.blockers?.length && (
         <ul className="operation-result-alert" role="alert">
@@ -323,11 +345,37 @@ export function LibraryRescrapePanel({
     ...(metaTubeUpstream ? [metaTubeUpstream] : []),
   ]));
   const receipt = applyOp ? parseRescrapeReceipt(applyOp.result) : null;
+  const recoveryLabel = applyOp ? rescrapeRecoveryLabel(applyOp, receipt) : "";
   const previewBusy = submitting || previewOp?.status === "pending" || previewOp?.status === "running";
   const applyBusy = applying || applyOp?.status === "pending" || applyOp?.status === "running";
 
+  const handleRecovery = async () => {
+    if (!applyOp || !recoveryLabel) return;
+    setError("");
+    setSubmitting(true);
+    try {
+      const { operation } = await request<{ operation: Operation }>(`/operations/${encodeURIComponent(applyOp.id)}/retry`, { method: "POST" });
+      const options = operation.input?.options as { include_nfo: boolean; include_poster: boolean; include_cover: boolean } | undefined;
+      if (options) {
+        setIncludeNFO(options.include_nfo);
+        setIncludePoster(options.include_poster);
+        setIncludeCover(options.include_cover);
+      }
+      const recoveredAdapters = resolveEnabledAdapters({ enabled_adapters: operation.input?.adapters });
+      if (recoveredAdapters) setAdapters(recoveredAdapters);
+      setNumber(operation.media_key ?? number);
+      setMetaTubeUpstream(typeof operation.input?.metatube_upstream === "string" ? operation.input.metatube_upstream : "");
+      setPreviewOp(operation);
+      setApplyOp(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "无法生成恢复预览。");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleApply = async () => {
-    if (!previewOp || !plan || plan.blockers?.length) return;
+    if (!previewOp || !plan || plan.blockers?.length || previewBusy || applyBusy) return;
     setError("");
     setApplying(true);
     try {
@@ -450,7 +498,7 @@ export function LibraryRescrapePanel({
           {!applyOp && previewOp?.status === "succeeded" && !plan.blockers?.length && (
             <div className="rescrape-confirm-bar">
               <p>请确认以上 NFO 与图片变更。若预览后目录内容被其他进程修改，更新会自动中止。</p>
-              <Button type="button" className="primary" disabled={applyBusy} onClick={() => void handleApply()}>
+              <Button type="button" className="primary" disabled={previewBusy || applyBusy} onClick={() => void handleApply()}>
                 {applyBusy && <AppIcon className="avda-status-spinner" name="refresh" size={15} />}
                 {applyBusy ? "正在更新元数据文件…" : "确认并更新元数据文件"}
               </Button>
@@ -469,6 +517,11 @@ export function LibraryRescrapePanel({
           </h3>
           {applyOp.error_message && <p>{applyOp.error_message}</p>}
           {receipt && <LibraryRescrapeReceiptView receipt={receipt} />}
+          {recoveryLabel && (
+            <Button type="button" disabled={previewBusy || applyBusy} onClick={() => void handleRecovery()}>
+              {submitting ? "正在生成恢复预览…" : recoveryLabel}
+            </Button>
+          )}
         </div>
       )}
     </section>

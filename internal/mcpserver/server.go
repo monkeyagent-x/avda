@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"avda/internal/domain"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -69,7 +70,8 @@ func (s *Server) MCP() *mcp.Server {
 	}, s.getWorkflowRun)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "avda_get_operation",
-		Description: "Read an AVDA operation's status, progress, and safe error details without exposing its full input or result snapshots.",
+		Description: "Read an AVDA operation's status and progress. Includes metadata evidence, single-rescrape asset outcomes, and safe next actions for recovery or confirmation.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, s.getOperation)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "avda_get_work_context",
@@ -251,37 +253,34 @@ func (s *Server) getOperation(ctx context.Context, _ *mcp.CallToolRequest, input
 		return nil, nil, fmt.Errorf("operation_id is required")
 	}
 	var response struct {
-		Operation struct {
-			ID          string          `json:"id"`
-			Kind        string          `json:"kind"`
-			Status      string          `json:"status"`
-			MediaKey    string          `json:"media_key"`
-			WorkflowID  string          `json:"workflow_id"`
-			WorkflowRun string          `json:"workflow_run_id"`
-			CandidateID string          `json:"workflow_candidate_id"`
-			Progress    json.RawMessage `json:"progress"`
-			ErrorCode   string          `json:"error_code"`
-			Error       string          `json:"error_message"`
-			Attempts    int             `json:"attempts"`
-			CreatedAt   string          `json:"created_at"`
-			UpdatedAt   string          `json:"updated_at"`
-		} `json:"operation"`
+		Operation domain.Operation `json:"operation"`
 	}
 	if err := s.api.Get(ctx, "/api/v1/operations/"+url.PathEscape(id), &response); err != nil {
 		return nil, nil, err
 	}
-	var progress any
-	if len(response.Operation.Progress) > 0 {
-		_ = json.Unmarshal(response.Operation.Progress, &progress)
+	op := response.Operation
+	view := map[string]any{
+		"id": op.ID, "kind": op.Kind, "status": op.Status,
+		"media_key": operationDisplayText(op.MediaKey), "workflow_id": op.WorkflowID,
+		"workflow_run_id": op.WorkflowRunID, "workflow_candidate_id": op.WorkflowCandidateID,
+		"work_context_id": op.WorkContextID, "retry_of": op.RetryOf,
+		"error_code": operationCode(op.ErrorCode), "error_message": operationErrorMessage(op.ErrorCode),
+		"attempts": op.Attempts, "created_at": op.CreatedAt, "updated_at": op.UpdatedAt,
 	}
-	return nil, map[string]any{"operation": map[string]any{
-		"id": response.Operation.ID, "kind": response.Operation.Kind, "status": response.Operation.Status,
-		"media_key": response.Operation.MediaKey, "workflow_id": response.Operation.WorkflowID,
-		"workflow_run_id": response.Operation.WorkflowRun, "workflow_candidate_id": response.Operation.CandidateID,
-		"progress": progress, "error_code": response.Operation.ErrorCode, "error_message": response.Operation.Error,
-		"attempts": response.Operation.Attempts, "created_at": response.Operation.CreatedAt,
-		"updated_at": response.Operation.UpdatedAt,
-	}}, nil
+	var progress domain.OperationProgress
+	if json.Unmarshal(op.Progress, &progress) == nil && operationCode(progress.Phase) != "" {
+		view["progress"] = map[string]any{
+			"phase": progress.Phase, "bytes_done": progress.BytesDone,
+			"bytes_total": progress.BytesTotal, "updated_at": progress.UpdatedAt,
+		}
+	} else if op.Kind == "library.rescrape_batch_preview" || op.Kind == "library.rescrape_batch_apply" {
+		var summary domain.RescrapeBatchSummary
+		if json.Unmarshal(op.Progress, &summary) == nil {
+			view["progress"] = summary
+		}
+	}
+	s.addOperationEvidence(ctx, op, view)
+	return nil, map[string]any{"operation": view}, nil
 }
 
 func (s *Server) getWorkContext(ctx context.Context, _ *mcp.CallToolRequest, input WorkContextInput) (result *mcp.CallToolResult, output map[string]any, err error) {

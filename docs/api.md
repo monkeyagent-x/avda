@@ -43,7 +43,7 @@
 | `GET /api/v1/operations` | 列出操作账本记录 |
 | `GET /api/v1/operations/{id}` | 查询单条操作详情 |
 | `POST /api/v1/operations/{id}/cancel` | 中止运行中的操作 |
-| `POST /api/v1/operations/{id}/retry` | 重试失败或待确认操作 |
+| `POST /api/v1/operations/{id}/retry` | 恢复失败或待确认的操作。单部重新刮削提交的恢复会创建新的预览。 |
 | `POST /api/v1/operations/{id}/close-inbox` | 将操作从工作台收件箱关闭 |
 | `POST /api/v1/operations/{id}/reopen-inbox` | 重新加入工作台收件箱 |
 | `POST /api/v1/operations/metadata-lookup` | 创建持久化元数据查询操作 |
@@ -65,6 +65,20 @@
 | `POST /api/v1/work-contexts/{id}/references` | 添加文件引用 |
 | `DELETE /api/v1/work-contexts/{id}/references` | 移除文件引用 |
 | `PATCH /api/v1/work-contexts/{id}/identity` | 更新作品上下文身份信息 |
+
+### 单部重新刮削
+
+`POST /api/v1/operations/library-rescrape-preview` 接收 `root: "library"`、库内相对 `target_path` 和作品 `number`。`adapters`、`metatube_upstream`、`overrides`、`work_context_id`、`include_nfo`、`include_poster` 和 `include_cover` 为可选字段。默认选择三个文件角色。预览返回 `202 {"operation": …}` 和 `Location`。通过 `GET /api/v1/operations/{id}` 查看结果中的 `version`、文件差异和 `metadata_result`，包括字段来源与候选差异。
+
+提交前核对预览。向 `POST /api/v1/operations/{preview_id}/apply` 发送 `{"confirmed":true,"plan_version":"<version>"}`。通过提交操作的 `result.results` 检查每个 `nfo`、`poster`、`landscape` 结果的 `status`、`reason`、`kept_path` 和保存后的 `sha256`。
+
+- `needs_review` 和 `partial_success` 表示部分文件已保存或内容无变化，部分文件失败。向 `POST /api/v1/operations/{apply_id}/retry` 发送空请求体。返回的新预览只选择回执中失败的角色。
+- `failed` 和 `stale_plan` 表示目标已变化，或目录正在被其他重新刮削操作占用。向同一路径发送空请求体可按原选择重新预览当前文件。
+- `failed` 和 `rescrape_apply_failed` 有失败文件回执时，同一路径可重新预览失败角色。其他提交失败会返回 `409 operation_not_retryable`。检查当前文件后发起新的单部预览。
+
+恢复返回 `202 {"operation": …}` 和 `Location`，其中 `operation.kind` 为 `library.rescrape_preview`，`operation.retry_of` 指向原提交。查看新预览，然后提交新的版本确认。
+
+单部预览和单部提交恢复支持可选 `Idempotency-Key` 请求头，最多 256 字节。预览请求参数或恢复提交编号相同时，重复使用同一键会返回已保存的操作。将同一键用于其他有效参数或其他操作时返回 `409 idempotency_conflict`。要生成新的预览，请改用新键或省略该请求头。
 
 ## 工作流与下载监控
 
@@ -100,7 +114,7 @@
 | --- | --- |
 | `GET /api/v1/media/directory` | 逐层浏览导入目录与媒体库目录 |
 | `GET /api/v1/media/catalog` | 浏览本地媒体目录汇总 |
-| `GET /api/v1/media/actor-works` | 查询指定演员下的本地作品 |
+| `GET /api/v1/media/actor-works` | 查询指定演员在 JavDB 的作品与演员匹配结果 |
 | `GET /api/v1/media/image` | 安全读取本地目录缩略图或原图 |
 | `GET /api/v1/media/nfo` | 纯文本读取本地 NFO 文件 |
 | `GET /api/v1/media/strm` | 只读读取本地 STRM 文件内容 |
@@ -112,6 +126,8 @@
 | `POST /api/v1/directory-audits/{id}/groups` | 新建或合并审计分组 |
 | `PUT /api/v1/directory-audits/{id}/groups/{groupID}` | 修改审计分组目标名称 |
 | `POST /api/v1/directory-audits/{id}/groups/{groupID}/apply` | 应用审计分组整理 |
+
+`GET /api/v1/media/actor-works` 的 `resolution` 区分 `exact_match`、`configured_alias` 和 `provider_single_match`。旧缓存可省略该字段。`status: "stale"` 表示返回过去的作品列表，此时 `resolution` 描述本次刷新遇到的问题。无缓存时通过 `error.code` 区分 `javdb_actor_ambiguous`、`javdb_actor_not_found`、`javdb_actor_lookup_unavailable` 和 `javdb_actor_works_unavailable`。
 
 ## 外部服务、发行订阅与 JavDB
 

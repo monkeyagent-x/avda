@@ -1,4 +1,4 @@
-import type { Adapter, RescrapePlan } from "./api";
+import type { Adapter, Operation, RescrapePlan, RescrapeReceipt } from "./api";
 
 const validAdapters = new Set<Adapter>(["metatube", "javdb", "dmm", "r18dev"]);
 
@@ -41,6 +41,14 @@ export function extractMetaTubeCandidates(plan: RescrapePlan | null): MetaTubeCa
     });
   }
   return choices;
+}
+
+export function rescrapeRecoveryLabel(operation: Operation, receipt: RescrapeReceipt | null): string {
+  if (operation.status === "failed" && operation.error_code === "stale_plan") return "按当前文件重新预览";
+  const failedWithReceipt = operation.status === "failed" && operation.error_code === "rescrape_apply_failed";
+  const partial = operation.status === "needs_review" && operation.error_code === "partial_success";
+  if ((partial || failedWithReceipt) && receipt?.results.some((asset) => asset.status === "failed")) return "仅预览失败项";
+  return "";
 }
 
 export function buildRescrapePreviewPayload(input: {

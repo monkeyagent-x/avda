@@ -2,11 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { Button, Checkbox, Input, Select } from "./ui";
 import { AppIcon } from "./AppIcon";
 import { request, type Adapter, type Capabilities, type FilePlan, type MediaRoot, type MetadataResult, type Operation, type OperationEvent, type RescrapeBatchItem, type SubtitleDownloadInput, type SubtitleSearchResult } from "./api";
-import { operationHref, parseMediaFilename, workbenchHref, type WorkContext } from "./workContext";
+import { operationDetailHref, operationHref, parseMediaFilename, workbenchHref, type WorkContext } from "./workContext";
 import { MetadataSourceLink } from "./MetadataSourceLink";
 import { FilePlanDiff } from "./FilePlanDiff";
 import { LibraryRescrapeDiffView, LibraryRescrapeReceiptView, parseRescrapePlan, parseRescrapeReceipt } from "./LibraryRescrapePanel";
 import { LibraryBatchRescrapeResultView } from "./LibraryBatchRescrapePanel";
+import { rescrapeRecoveryLabel } from "./rescrapeHelpers";
 
 const statusLabel: Record<Operation["status"], string> = {
   pending: "等待处理",
@@ -234,7 +235,7 @@ export interface OperationDetailPanelProps {
   onClose?: () => void;
 }
 
-export function OperationDetailPanel({ operation, events, loading, error, busy, items, onCancel, onSetInboxClosed, onRetry, onApply, onContinueWithMetadata, modal = false, onClose }: OperationDetailPanelProps) {
+export function OperationDetailPanel({ operation: selectedOperation, events: selectedEvents, loading, error, busy, items, onCancel, onSetInboxClosed, onRetry, onApply, onContinueWithMetadata, modal = false, onClose }: OperationDetailPanelProps) {
   const [cancelling, setCancelling] = useState(false);
   const [cancelError, setCancelError] = useState("");
   const [inboxBusy, setInboxBusy] = useState(false);
@@ -242,7 +243,30 @@ export function OperationDetailPanel({ operation, events, loading, error, busy, 
   const [batchItems, setBatchItems] = useState<RescrapeBatchItem[]>([]);
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchError, setBatchError] = useState("");
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
+  const [recoveryError, setRecoveryError] = useState<{ operationID: string; message: string }>();
+  const [recoveryDetail, setRecoveryDetail] = useState<{ operation: Operation; events: OperationEvent[] }>();
+  const selectedPending = selectedOperation?.status === "pending" || selectedOperation?.status === "running";
+  const latestRecovery = selectedPending && recoveryDetail?.operation.id === selectedOperation.id ? recoveryDetail : undefined;
+  const operation = latestRecovery?.operation ?? selectedOperation;
+  const events = latestRecovery?.events ?? selectedEvents;
   const isBatchOp = operation?.kind === "library.rescrape_batch_preview" || operation?.kind === "library.rescrape_batch_apply";
+
+  useEffect(() => {
+    if (operation?.kind !== "library.rescrape_preview" || !operation.retry_of ||
+      (operation.status !== "pending" && operation.status !== "running")) return;
+    const controller = new AbortController();
+    const timer = window.setInterval(() => {
+      void request<{ operation: Operation; events: OperationEvent[] }>(`/operations/${encodeURIComponent(operation.id)}`, { signal: controller.signal })
+        .then((detail) => {
+          if (!controller.signal.aborted && detail.operation.status !== "pending" && detail.operation.status !== "running") {
+            setRecoveryDetail(detail);
+          }
+        })
+        .catch(() => undefined);
+    }, 1000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [operation?.id, operation?.kind, operation?.retry_of, operation?.status]);
 
   useEffect(() => {
     if (!operation || !isBatchOp) {
@@ -271,7 +295,9 @@ export function OperationDetailPanel({ operation, events, loading, error, busy, 
   const plan = operation.kind === "files.preview" ? filePlan(operation.result) : null;
   const rescrapePlan = operation.kind === "library.rescrape_preview" ? parseRescrapePlan(operation.result) : null;
   const hasApply = items.some((item) => (item.kind === "files.apply" || item.kind === "library.rescrape_apply") && item.group_id === operation.id);
-  const retryable = !operation.workflow_candidate_id && !isBatchOp && (operation.kind === "javdb.add_to_list"
+  const singleRescrapeApply = operation.kind === "library.rescrape_apply";
+  const recoveryLabel = singleRescrapeApply && !operation.workflow_candidate_id ? rescrapeRecoveryLabel(operation, parseRescrapeReceipt(operation.result)) : "";
+  const retryable = !singleRescrapeApply && !operation.workflow_candidate_id && !isBatchOp && (operation.kind === "javdb.add_to_list"
     ? retryableJavDBAdd(operation)
     : operation.status === "failed" || operation.status === "needs_review" && (operation.kind === "files.preview" || operation.kind === "library.rescrape_preview" || operation.error_code === "notion_create_unknown"));
   const metadataResult = record(operation.result);
@@ -354,6 +380,21 @@ export function OperationDetailPanel({ operation, events, loading, error, busy, 
           {operation.status === "succeeded" && !operation.workflow_candidate_id && operation.kind === "files.preview" && plan && !plan.blockers?.length && !hasApply && <div className="operation-detail-next"><p>预览通过。确认后会将列出的来源文件移动到目标目录。</p><Button className="primary" disabled={busy} onClick={() => void onApply(operation.id, plan.version)}>确认并移动文件</Button></div>}
           {operation.status === "succeeded" && !operation.workflow_candidate_id && operation.kind === "library.rescrape_preview" && rescrapePlan && !rescrapePlan.blockers?.length && !hasApply && <div className="operation-detail-next"><p>差异预览通过。确认后只更新选定的 NFO、海报或横版图，视频与 STRM 文件保持原字节不变。</p><Button className="primary" disabled={busy} onClick={() => void onApply(operation.id, rescrapePlan.version)}>确认并更新元数据文件</Button></div>}
           {operation.status === "succeeded" && !operation.workflow_candidate_id && operation.kind === "metadata.lookup" && <div className="operation-detail-next"><p>{suggestedTitle ? `已得到标题“${suggestedTitle}”，可以继续检查文件整理计划。` : "可以继续生成文件整理计划。"}</p><Button className="primary" onClick={() => onContinueWithMetadata(operation)}>继续预览文件整理</Button></div>}
+          {recoveryLabel && <div className="operation-detail-next">
+            <Button disabled={busy || recoveryBusy} onClick={async () => {
+              setRecoveryError(undefined);
+              setRecoveryBusy(true);
+              try {
+                const { operation: preview } = await request<{ operation: Operation }>(`/operations/${encodeURIComponent(operation.id)}/retry`, { method: "POST" });
+                window.location.hash = operationDetailHref({ workId: preview.work_context_id, identity: preview.media_key }, preview.id);
+              } catch (cause) {
+                setRecoveryError({ operationID: operation.id, message: cause instanceof Error ? cause.message : "无法生成恢复预览。" });
+              } finally {
+                setRecoveryBusy(false);
+              }
+            }}>{recoveryBusy ? "正在生成恢复预览…" : recoveryLabel}</Button>
+            {recoveryError?.operationID === operation.id && <p className="work-item-error" role="alert">{recoveryError.message}</p>}
+          </div>}
           {retryable && <div className="operation-detail-next"><Button disabled={busy} onClick={() => void onRetry(operation)}>{operation.kind === "metadata.lookup" ? "重新查询" : operation.kind === "files.preview" || operation.kind === "library.rescrape_preview" ? "重新生成预览" : operation.kind === "notion.upsert" ? "核对后恢复 Notion 操作" : operation.kind === "subtitles.download" ? "重试字幕下载" : operation.kind === "javdb.add_to_list" ? "核对后重试加入" : "恢复操作"}</Button></div>}
         </div>
       </section>
