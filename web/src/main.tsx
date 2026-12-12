@@ -1338,6 +1338,7 @@ function App() {
   const [streamLive, setStreamLive] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const refreshRef = useRef<() => void>(() => {});
+  const timerRefreshRef = useRef<() => void>(() => {});
   const mobileSidebarRef = useRef<HTMLElement>(null);
   const mobileNavToggleRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -1426,7 +1427,12 @@ function App() {
     let active = true;
     let inFlight = false;
     let pendingRefresh = false;
-    const refresh = async () => {
+    let bootstrapped = false;
+    const isHome = routePath === "/home";
+    const isActivity = routePath === "/activity";
+    const isSettings = routePath === "/settings" || routePath.startsWith("/settings/");
+
+    const refresh = async (fromTimer = false) => {
       if (!active) return;
       if (inFlight) {
         pendingRefresh = true;
@@ -1434,58 +1440,65 @@ function App() {
       }
       inFlight = true;
       try {
-        if (routePath === "/activity") {
-          const [operationData, capabilityData, notionConfigResult] = await Promise.all([
-            request<{ items: Operation[]; total: number }>("/operations?limit=50", { signal: controller.signal }),
-            request<Capabilities>("/capabilities", { signal: controller.signal }),
-            request<IntegrationConfig>("/integrations/config", { signal: controller.signal }).then<{ data: IntegrationConfig; error?: never }, { data?: never; error: unknown }>(
-              (data) => ({ data }),
-              (error) => ({ error }),
-            ),
-          ]);
-          if (!active) return;
-          setAuthRequired(false);
-          setOperations(operationData.items || []);
-          setCapabilities(capabilityData);
-          if (notionConfigResult.data) {
-            setNotionConfigured(!!notionConfigResult.data.notion.token_set && !!notionConfigResult.data.notion.data_source_id);
-          }
-          setError("");
-          setLastUpdate(new Date().toISOString());
-          return;
-        }
-        const workbenchPromise: Promise<{ data: WorkbenchSnapshot; error?: never } | { data?: never; error: unknown }> = request<WorkbenchSnapshot>("/workbench", { signal: controller.signal })
-          .then((data) => ({ data }), (error: unknown) => ({ error }));
-        const notionConfigPromise: Promise<{ data: IntegrationConfig; error?: never } | { data?: never; error: unknown }> = request<IntegrationConfig>("/integrations/config", { signal: controller.signal })
-          .then((data) => ({ data }), (error: unknown) => ({ error }));
+        const shouldFetchGlobals = !bootstrapped || !fromTimer;
+        const operationPromise = isActivity
+          ? request<{ items: Operation[]; total: number }>("/operations?limit=50", { signal: controller.signal })
+          : Promise.resolve(null);
+        const settingPromise = isSettings
+          ? request<Settings>("/settings", { signal: controller.signal })
+          : Promise.resolve(null);
+        const javdbPromise = isSettings
+          ? request<JavDBSessionStatus>("/integrations/javdb", { signal: controller.signal })
+          : Promise.resolve(null);
+        const capabilityPromise = shouldFetchGlobals
+          ? request<Capabilities>("/capabilities", { signal: controller.signal })
+          : Promise.resolve(null);
+        const workbenchPromise: Promise<{ data: WorkbenchSnapshot; error?: never } | { data?: never; error: unknown } | null> = isHome
+          ? request<WorkbenchSnapshot>("/workbench", { signal: controller.signal }).then((data) => ({ data }), (error: unknown) => ({ error }))
+          : Promise.resolve(null);
+        const notionConfigPromise: Promise<{ data: IntegrationConfig; error?: never } | { data?: never; error: unknown } | null> = shouldFetchGlobals
+          ? request<IntegrationConfig>("/integrations/config", { signal: controller.signal }).then((data) => ({ data }), (error: unknown) => ({ error }))
+          : Promise.resolve(null);
+
         const [operationData, settingData, capabilityData, javdbData, workbenchResult, notionConfigResult] = await Promise.all([
-          request<{ items: Operation[]; total: number }>("/operations?limit=50", { signal: controller.signal }),
-          request<Settings>("/settings", { signal: controller.signal }),
-          request<Capabilities>("/capabilities", { signal: controller.signal }),
-          request<JavDBSessionStatus>("/integrations/javdb", { signal: controller.signal }),
+          operationPromise,
+          settingPromise,
+          capabilityPromise,
+          javdbPromise,
           workbenchPromise,
           notionConfigPromise,
         ]);
         if (!active) return;
+        bootstrapped = true;
         setAuthRequired(false);
-        setOperations(operationData.items || []);
-        if (workbenchResult.data) {
-          setWorkbench(workbenchResult.data);
-          setWorkbenchError("");
-        } else if (!controller.signal.aborted) {
-          setWorkbenchError(workbenchResult.error instanceof Error ? workbenchResult.error.message : "读取工作台失败，请重试。");
+        if (operationData) {
+          setOperations(operationData.items || []);
         }
-        setCapabilities(capabilityData);
-        setJavdbSession(javdbData);
-        if (notionConfigResult.data) {
+        if (workbenchResult) {
+          if (workbenchResult.data) {
+            setWorkbench(workbenchResult.data);
+            setWorkbenchError("");
+          } else if (!controller.signal.aborted) {
+            setWorkbenchError(workbenchResult.error instanceof Error ? workbenchResult.error.message : "读取工作台失败，请重试。");
+          }
+        }
+        if (capabilityData) {
+          setCapabilities(capabilityData);
+        }
+        if (javdbData) {
+          setJavdbSession(javdbData);
+        }
+        if (notionConfigResult?.data) {
           setNotionConfigured(!!notionConfigResult.data.notion.token_set && !!notionConfigResult.data.notion.data_source_id);
         }
-        const normalizedSettingData = normalizeSettings(settingData);
-        setSettings((previous) =>
-          JSON.stringify(previous) === JSON.stringify(normalizedSettingData)
-            ? previous
-            : normalizedSettingData,
-        );
+        if (settingData) {
+          const normalizedSettingData = normalizeSettings(settingData);
+          setSettings((previous) =>
+            JSON.stringify(previous) === JSON.stringify(normalizedSettingData)
+              ? previous
+              : normalizedSettingData,
+          );
+        }
         if (active) {
           setError("");
           setLastUpdate(new Date().toISOString());
@@ -1515,18 +1528,26 @@ function App() {
       }
     };
     setLoading(true);
-    refreshRef.current = () => void refresh();
-    const interval = window.setInterval(() => void refresh(), routePath === "/activity" ? 30000 : 5000);
+    refreshRef.current = () => void refresh(false);
+    timerRefreshRef.current = () => void refresh(true);
     return () => {
       active = false;
       refreshRef.current = () => {};
+      timerRefreshRef.current = () => {};
       controller.abort();
-      window.clearInterval(interval);
     };
   }, [route, authVersion, authChecked, authRequired]);
   useEffect(() => {
     if (authChecked && !authRequired) refreshRef.current();
   }, [route, authVersion, authChecked, authRequired, refreshKey]);
+  useEffect(() => {
+    if (!authChecked || authRequired || streamLive) return;
+    const isHome = routePath === "/home";
+    const isActivity = routePath === "/activity";
+    if (!isHome && !isActivity) return;
+    const interval = window.setInterval(() => timerRefreshRef.current(), isActivity ? 30000 : 15000);
+    return () => window.clearInterval(interval);
+  }, [routePath, authChecked, authRequired, streamLive]);
   useEffect(() => {
     if (!authChecked || authRequired || authToken()) return;
     const stream = new EventSource(`${import.meta.env.BASE_URL}api/v1/events`);
