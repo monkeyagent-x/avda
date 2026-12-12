@@ -27,7 +27,7 @@ func TestServiceContracts(t *testing.T) {
 			}
 			fmt.Fprint(w, mtFixture)
 		case "/v1/movies/JAV321/ipx00535":
-			fmt.Fprint(w, `{"data":{"id":"ipx00535","number":"IPX-535","title":"fixture title","provider":"JAV321","runtime":120,"maker":"maker","genres":["genre"],"preview_images":["https://example.test/shot.jpg"]}}`)
+			fmt.Fprint(w, `{"data":{"id":"ipx00535","number":"IPX-535","title":"fixture title","provider":"JAV321","runtime":120,"maker":"maker","genres":["genre"],"actors":["葵いぶき"],"preview_images":["https://example.test/shot.jpg"]}}`)
 		case "/v1/providers":
 			fmt.Fprint(w, `{"data":{"movie_providers":{"JAV321":"https://example.test"}}}`)
 		case "/v1/db/version":
@@ -43,7 +43,7 @@ func TestServiceContracts(t *testing.T) {
 		t.Fatal(err)
 	}
 	cs, err := mt.Lookup(context.Background(), metadata.MetadataQuery{Number: "IPX-535"})
-	if err != nil || len(cs) != 1 || cs[0].Metadata.Number != "IPX-535" || cs[0].Source.UpstreamID != "ipx00535" || cs[0].Metadata.Runtime != 120 {
+	if err != nil || len(cs) != 1 || cs[0].Metadata.Number != "IPX-535" || cs[0].Source.UpstreamID != "ipx00535" || cs[0].Metadata.Runtime != 120 || len(cs[0].Metadata.Actors) != 1 || cs[0].Metadata.Actors[0] != "葵いぶき" {
 		t.Fatalf("mapping: %+v %v", cs, err)
 	}
 }

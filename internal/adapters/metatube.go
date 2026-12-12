@@ -341,6 +341,9 @@ func (a *MetaTube) Lookup(ctx context.Context, q metadata.MetadataQuery) ([]meta
 			if strings.TrimSpace(m.Series) != "" {
 				c.Metadata.Series = m.Series
 			}
+			if len(m.Actors) > 0 {
+				c.Metadata.Actors = m.Actors
+			}
 			if len(m.Genres) > 0 {
 				c.Metadata.Genres = m.Genres
 			}
