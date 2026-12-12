@@ -374,7 +374,7 @@ export function OperationDetailDialog({ open, onClose, ...panelProps }: Operatio
     else if (!open && dialog.open) dialog.close();
   }, [open]);
   return <dialog ref={dialogRef} className="operation-detail-dialog" aria-label="作品操作详情" onClose={onClose} onClick={(event) => { if (event.target === dialogRef.current) onClose?.(); }}>
-    <OperationDetailPanel {...panelProps} modal onClose={onClose} />
+    {open ? <OperationDetailPanel {...panelProps} modal onClose={onClose} /> : null}
   </dialog>;
 }
 

@@ -2,7 +2,10 @@ import { useEffect, useState } from "react";
 import { request, requestBlob, type Adapter, type Operation, type OperationEvent, type RescrapeImagePlan, type RescrapePlan, type RescrapeReceipt, type Settings } from "./api";
 import { AppIcon } from "./AppIcon";
 import CachedExternalImage from "./CachedExternalImage";
-import { Button, Checkbox, Input } from "./ui";
+import { buildRescrapePreviewPayload, extractMetaTubeCandidates, resolveEnabledAdapters } from "./rescrapeHelpers";
+import { Button, Checkbox, Input, Select } from "./ui";
+
+const defaultMetaTubeUpstreams = ["JavBus", "DMM", "FANZA", "JavDB", "Jav321", "MGStage"];
 
 const allAdapters: { id: Adapter; label: string }[] = [
   { id: "metatube", label: "MetaTube" },
@@ -230,6 +233,7 @@ export function LibraryRescrapePanel({
 }) {
   const [number, setNumber] = useState(initialIdentity);
   const [adapters, setAdapters] = useState<Adapter[]>(["metatube", "javdb", "dmm", "r18dev"]);
+  const [metaTubeUpstream, setMetaTubeUpstream] = useState("");
   const [includeNFO, setIncludeNFO] = useState(true);
   const [includePoster, setIncludePoster] = useState(true);
   const [includeCover, setIncludeCover] = useState(true);
@@ -242,9 +246,10 @@ export function LibraryRescrapePanel({
   useEffect(() => { setNumber(initialIdentity); }, [initialIdentity]);
 
   useEffect(() => {
-    void request<{ settings: Settings }>("/settings").then(({ settings }) => {
-      if (settings.enabled_adapters?.length) {
-        setAdapters(settings.enabled_adapters);
+    void request<Settings>("/settings").then((settings) => {
+      const enabled = resolveEnabledAdapters(settings);
+      if (enabled) {
+        setAdapters(enabled);
       }
     }).catch(() => undefined);
   }, []);
@@ -279,24 +284,23 @@ export function LibraryRescrapePanel({
     setAdapters((current) => checked ? (current.includes(id) ? current : [...current, id]) : current.filter((item) => item !== id));
   };
 
-  const handlePreview = async (event: React.FormEvent) => {
-    event.preventDefault();
+  const submitPreview = async (upstreamOverride?: string) => {
     setError("");
     setApplyOp(null);
     setSubmitting(true);
     try {
       const { operation } = await request<{ operation: Operation }>("/operations/library-rescrape-preview", {
         method: "POST",
-        body: JSON.stringify({
-          root: "library",
-          target_path: targetPath,
-          number: number.trim(),
+        body: JSON.stringify(buildRescrapePreviewPayload({
+          targetPath,
+          number,
           adapters,
-          include_nfo: includeNFO,
-          include_poster: includePoster,
-          include_cover: includeCover,
-          ...(workContextID ? { work_context_id: workContextID } : {}),
-        }),
+          metaTubeUpstream: upstreamOverride !== undefined ? upstreamOverride : metaTubeUpstream,
+          includeNFO,
+          includePoster,
+          includeCover,
+          workContextID,
+        })),
       });
       setPreviewOp(operation);
     } catch (cause) {
@@ -306,7 +310,18 @@ export function LibraryRescrapePanel({
     }
   };
 
+  const handlePreview = async (event: React.FormEvent) => {
+    event.preventDefault();
+    await submitPreview();
+  };
+
   const plan = previewOp ? parseRescrapePlan(previewOp.result) : null;
+  const metaTubeCandidates = extractMetaTubeCandidates(plan);
+  const metaTubeUpstreamOptions = Array.from(new Set([
+    ...defaultMetaTubeUpstreams,
+    ...metaTubeCandidates.map((item) => item.upstream),
+    ...(metaTubeUpstream ? [metaTubeUpstream] : []),
+  ]));
   const receipt = applyOp ? parseRescrapeReceipt(applyOp.result) : null;
   const previewBusy = submitting || previewOp?.status === "pending" || previewOp?.status === "running";
   const applyBusy = applying || applyOp?.status === "pending" || applyOp?.status === "running";
@@ -359,6 +374,20 @@ export function LibraryRescrapePanel({
               </label>
             ))}
           </div>
+          {adapters.includes("metatube") && (
+            <div className="mt-3 max-w-xs">
+              <Select
+                label="MetaTube 上游"
+                value={metaTubeUpstream}
+                onValueChange={setMetaTubeUpstream}
+                disabled={previewBusy || applyBusy}
+                options={[
+                  { value: "", label: "搜索全部 MetaTube 上游（默认）" },
+                  ...metaTubeUpstreamOptions.map((upstream) => ({ value: upstream, label: upstream })),
+                ]}
+              />
+            </div>
+          )}
         </fieldset>
 
         <fieldset className="rescrape-fieldset">
@@ -397,6 +426,26 @@ export function LibraryRescrapePanel({
 
       {plan && (
         <div className="rescrape-preview-box">
+          {Boolean(plan.blockers?.length) && metaTubeCandidates.length > 1 && (
+            <div className="operation-result-note" role="status">
+              <p>MetaTube 返回了 {metaTubeCandidates.length} 个候选上游，自动合并已阻止。请选择一个 MetaTube 上游后重新生成预览：</p>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {metaTubeCandidates.map((choice) => (
+                  <Button
+                    key={choice.upstream}
+                    type="button"
+                    disabled={previewBusy || applyBusy}
+                    onClick={() => {
+                      setMetaTubeUpstream(choice.upstream);
+                      void submitPreview(choice.upstream);
+                    }}
+                  >
+                    使用 {choice.upstream}{choice.title ? ` · ${choice.title}` : ""}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          )}
           <LibraryRescrapeDiffView plan={plan} />
           {!applyOp && previewOp?.status === "succeeded" && !plan.blockers?.length && (
             <div className="rescrape-confirm-bar">

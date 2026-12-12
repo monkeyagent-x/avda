@@ -118,3 +118,56 @@ func TestIdentityNormalizationIsConservative(t *testing.T) {
 		t.Fatal("content ID used as public ID")
 	}
 }
+
+func TestSameIdentityMultipleCandidatesMergeWithReviewAndDifferentIdentitiesBlock(t *testing.T) {
+	q := MetadataQuery{Number: "MIDE-898"}
+	javbus := Candidate{
+		RequestedIdentity: "MIDE-898",
+		ReportedIdentity:  "MIDE-898",
+		Source:            Source{Adapter: "metatube", Upstream: "JavBus"},
+		Metadata:          Metadata{Number: "MIDE-898", Title: "MIDE-898 JavBus Title"},
+	}
+	jav321 := Candidate{
+		RequestedIdentity: "MIDE-898",
+		ReportedIdentity:  "mide-898",
+		Source:            Source{Adapter: "metatube", Upstream: "JAV321"},
+		Metadata:          Metadata{Number: "MIDE-898", Title: "MIDE-898 JAV321 Title"},
+	}
+	javdb := Candidate{
+		RequestedIdentity: "MIDE-898",
+		ReportedIdentity:  "MIDE-898",
+		Source:            Source{Adapter: "javdb", Upstream: "JavDB"},
+		Metadata:          Metadata{Number: "MIDE-898", Title: "MIDE-898 JavDB Title", Description: "77-char overview"},
+	}
+
+	c := Coordinator{Adapters: map[string]Adapter{
+		"metatube": fake{cs: []Candidate{javbus, jav321}},
+		"javdb":    fake{cs: []Candidate{javdb}},
+	}}
+	s := Selection{Adapters: []AdapterSelection{{Adapter: "metatube"}, {Adapter: "javdb"}}}
+	r, err := c.Lookup(context.Background(), q, s)
+	if err != nil {
+		t.Fatalf("same-identity lookup error: %v", err)
+	}
+	if r.Metadata.Title != "MIDE-898 JavBus Title" || r.Metadata.Description != "77-char overview" {
+		t.Fatalf("unexpected merged metadata: %+v", r.Metadata)
+	}
+	if !r.NeedsReview {
+		t.Fatal("expected NeedsReview=true for multiple same-identity candidates")
+	}
+	if len(r.Differences["title"]) != 3 {
+		t.Fatalf("expected 3 title alternatives, got %d", len(r.Differences["title"]))
+	}
+
+	other := jav321
+	other.ReportedIdentity = "MIDE-899"
+	other.Metadata.Number = "MIDE-899"
+	c.Adapters["metatube"] = fake{cs: []Candidate{javbus, other}}
+	blocked, err := c.Lookup(context.Background(), q, s)
+	if err != nil {
+		t.Fatalf("different-identity lookup error: %v", err)
+	}
+	if blocked.Metadata.Title != "" || !blocked.NeedsReview {
+		t.Fatalf("expected blocked empty metadata with NeedsReview, got %+v (NeedsReview=%v)", blocked.Metadata, blocked.NeedsReview)
+	}
+}

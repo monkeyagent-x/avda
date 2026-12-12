@@ -1,6 +1,7 @@
 import { Button, Input, Checkbox, Radio, RadioGroup, Select } from "./ui";
 import { formatBytes } from "./shared";
 import { AppIcon } from "./AppIcon";
+import { hasUnsavedDomWork, isChunkLoadError, tryRecoverStaleChunk } from "./chunkRecovery";
 import React, { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -41,6 +42,77 @@ import { isAuthGateRequired, shouldShowAuthGate } from "./authGateState";
 import { MediaServerSettingsPanel } from "./MediaServerSettingsPanel";
 import { SecurityAccountPanel } from "./SecurityAccountPanel";
 import { readWorkContext, workbenchHref, type WorkContext } from "./workContext";
+
+class RouteErrorBoundary extends React.Component<
+  { resetKey: string; onRetry: () => void; children: React.ReactNode },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidUpdate(prevProps: { resetKey: string }) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.error !== null) {
+      this.setState({ error: null });
+    }
+  }
+
+  componentDidCatch(error: Error) {
+    if (!isChunkLoadError(error)) return;
+    try {
+      tryRecoverStaleChunk({
+        target: window.location.hash,
+        storage: window.sessionStorage,
+        reload: () => window.location.reload(),
+        hasUnsavedWork: hasUnsavedDomWork(document),
+      });
+    } catch {
+      // Fall back to the in-shell reload action when sessionStorage access throws.
+    }
+  }
+
+  render() {
+    if (this.state.error) {
+      const chunkError = isChunkLoadError(this.state.error);
+      return (
+        <section className="page-not-found" role="alert">
+          <h1>{chunkError ? "页面资源已更新或暂时无法加载" : "页面加载失败"}</h1>
+          <p>
+            {chunkError
+              ? "当前标签页引用了旧版本前端资源，请刷新页面以载入最新版本。"
+              : "当前页面渲染时发生异常，其余页面与本地记录仍可正常访问。"}
+          </p>
+          <div className="flex flex-wrap gap-3">
+            {chunkError ? (
+              <Button type="button" className="primary" onClick={() => window.location.reload()}>
+                刷新页面
+              </Button>
+            ) : (
+              <>
+                <Button
+                  type="button"
+                  className="primary"
+                  onClick={() => {
+                    this.setState({ error: null });
+                    this.props.onRetry();
+                  }}
+                >
+                  重试
+                </Button>
+                <Button type="button" onClick={() => window.location.reload()}>
+                  刷新页面
+                </Button>
+              </>
+            )}
+          </div>
+        </section>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 const NotionPage = lazy(() => import("./NotionPage"));
 const SearchPage = lazy(() => import("./SearchPage"));
@@ -663,8 +735,9 @@ function SettingsPage({
         正在读取设置…
       </div>
     );
+  const settingsUnsaved = settings !== null && JSON.stringify(draft) !== JSON.stringify(settings);
   return (
-    <section className="settings-content">
+    <section className="settings-content" data-unsaved={settingsUnsaved ? "true" : undefined}>
       <header className="page-header flex items-start justify-between gap-6 max-[720px]:flex-col max-[720px]:gap-4">
         <div>
           <h1><AppIcon className="page-title-icon" name="settings" size={27} />设置</h1>
@@ -1261,6 +1334,7 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [lastUpdate, setLastUpdate] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
+  const [routeRetry, setRouteRetry] = useState(0);
   const [streamLive, setStreamLive] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const refreshRef = useRef<() => void>(() => {});
@@ -1681,6 +1755,7 @@ function App() {
               </Button>
             </div>
           )}
+          <RouteErrorBoundary resetKey={`${route}:${routeRetry}`} onRetry={() => setRouteRetry((value) => value + 1)}>
           <Suspense fallback={<section className="loading page-loading" role="status" aria-live="polite">正在打开页面…</section>}>
           {routePath === "/home" ? (
             <WorkbenchPage snapshot={workbench} loading={loading} error={workbenchError || (error && !workbench ? error : "")} onRefresh={() => setRefreshKey((key) => key + 1)} onStart={startOperation} onCloseTodo={async (item) => {
@@ -1826,6 +1901,7 @@ function App() {
             </section>
           )}
           </Suspense>
+          </RouteErrorBoundary>
         </main>
         <footer>
           AVDA · 媒体处理与工作流记录保存在本地服务器 <span>元数据、整理与同步记录</span>

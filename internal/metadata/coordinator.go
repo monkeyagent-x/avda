@@ -148,9 +148,11 @@ func (c Coordinator) Lookup(ctx context.Context, q MetadataQuery, s Selection) (
 			}
 		}
 		if len(out.Candidates) > 1 {
-			blocked = true
 			result.NeedsReview = true
 			result.Warnings = append(result.Warnings, out.Adapter+": multiple candidates require review")
+			if !sameCandidateIdentity(out.Candidates) {
+				blocked = true
+			}
 		}
 	}
 	if blocked {
@@ -231,6 +233,22 @@ func (c Coordinator) Lookup(ctx context.Context, q MetadataQuery, s Selection) (
 	}
 	return result, nil
 }
+func sameCandidateIdentity(candidates []Candidate) bool {
+	if len(candidates) == 0 {
+		return true
+	}
+	first := NormalizeNumber(candidates[0].ReportedIdentity)
+	if first == "" {
+		return false
+	}
+	for _, candidate := range candidates[1:] {
+		if NormalizeNumber(candidate.ReportedIdentity) != first {
+			return false
+		}
+	}
+	return true
+}
+
 func fields(m Metadata) map[string]any {
 	return map[string]any{"number": m.Number, "title": m.Title, "description": m.Description, "release_date": m.ReleaseDate, "runtime": m.Runtime, "director": m.Director, "maker": m.Maker, "label": m.Label, "series": m.Series, "actors": m.Actors, "actor_links": m.ActorLinks, "genres": m.Genres, "cover_url": m.CoverURL, "poster_url": m.PosterURL, "screenshots": m.Screenshots, "media_links": m.MediaLinks, "rating": m.Rating}
 }
