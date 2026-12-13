@@ -529,9 +529,11 @@ export default function OperationsPage({
     if (initialContext?.focus && initialContext.focus !== "overview" && initialContext.focus !== "workflow" && initialContext.focus !== "operations") {
       const target = initialContext.focus === "files" ? "folder" : initialContext.focus;
       setActiveAction(target);
-      setFocusAfterSwitch(target === "folder" ? "operation-folder-preview" : target === "subtitle" ? "operation-subtitles" : "operation-metadata");
+      if (!composerOnly) {
+        setFocusAfterSwitch(target === "folder" ? "operation-folder-preview" : target === "subtitle" ? "operation-subtitles" : "operation-metadata");
+      }
     }
-  }, [initialContext?.identity, initialContext?.title, initialContext?.root, initialContext?.path, initialContext?.focus]);
+  }, [composerOnly, initialContext?.identity, initialContext?.title, initialContext?.root, initialContext?.path, initialContext?.focus]);
   useEffect(() => {
     if (!subtitleRoots.some((root) => root.id === subtitleRoot) && subtitleRoots.length) setSubtitleRoot(subtitleRoots[0].id);
   }, [capabilities?.import_directories, capabilities?.import_root_configured, capabilities?.library_root_configured, subtitleRoot]);

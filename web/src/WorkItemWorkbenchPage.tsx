@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { safeCoverURL } from "./shared";
+import { formatBytes, safeCoverURL } from "./shared";
 import { request, requestBlob, type MediaDirectoryEntry, type MediaDirectoryListing, type MediaRoot, type NFOPreviewResponse, type Operation, type OperationEvent, type STRMReferenceResponse, type UnifiedSearchResponse } from "./api";
 import { operationHref, parseMediaFilename, workbenchHref, type WorkContext } from "./workContext";
+import { isStrmMedia, normalizeWorkbenchTab, resolveWorkStage, stripLeadingIdentity, summarizeLocalEntries, type WorkbenchTab } from "./workbenchHelpers";
 import { WorkflowCandidateRepair, type WorkflowCandidate } from "./WorkflowPage";
 import { Button, Input } from "./ui";
 import { AppIcon } from "./AppIcon";
@@ -105,6 +106,16 @@ function isPrimaryMedia(kind?: string) {
   return kind === "video" || kind === "strm";
 }
 
+function entryKindBadge(entry: MediaDirectoryEntry): { label: string; tone: string } {
+  if (entry.kind === "strm" || (entry.kind === "video" && /\.strm$/i.test(entry.name))) return { label: "STRM 索引", tone: "media" };
+  if (entry.kind === "video") return { label: "视频", tone: "media" };
+  if (entry.kind === "subtitle") return { label: "字幕", tone: "subtitle" };
+  if (entry.kind === "nfo") return { label: "NFO", tone: "nfo" };
+  if (entry.kind === "image") return { label: "图片", tone: "image" };
+  if (entry.kind === "directory") return { label: "目录", tone: "dir" };
+  return { label: "其他", tone: "other" };
+}
+
 function workDirectoryPath(context: WorkContext) {
   if (!context.path) return "";
   return context.pathKind === "directory" ? context.path : parentPath(context.path);
@@ -116,27 +127,30 @@ interface LocalWorkMetadata {
   videoPath?: string;
   posterPath?: string;
   images: { role: string; path: string }[];
+  workEntries: MediaDirectoryEntry[];
+  directoryLoaded: boolean;
 }
 
 function useLocalWorkMetadata(context: WorkContext, refresh: number) {
-  const [local, setLocal] = useState<LocalWorkMetadata>({ images: [] });
+  const [local, setLocal] = useState<LocalWorkMetadata>({ images: [], workEntries: [], directoryLoaded: false });
 
   useEffect(() => {
     if (!context.root || !context.path) {
-      setLocal({ images: [] });
+      setLocal({ images: [], workEntries: [], directoryLoaded: false });
       return;
     }
     const controller = new AbortController();
     let active = true;
-    setLocal({ images: [] });
+    setLocal({ images: [], workEntries: [], directoryLoaded: false });
     const directory = workDirectoryPath(context);
     const query = new URLSearchParams({ root: context.root, path: directory });
     void request<MediaDirectoryListing>(`/media/directory?${query}`, { signal: controller.signal }).then(async (listing) => {
       const entries = listing.entries || [];
+      const currentIsDirectory = context.pathKind === "directory";
       const identity = normalizeWorkIdentity(context.identity || parseMediaFilename(context.path || "").number);
       const currentStem = fileStem((context.path || "").split("/").pop() || "").toLowerCase();
       const videos = entries.filter((entry) => isPrimaryMedia(entry.kind));
-      const matchingVideos = videos.filter((entry) => {
+      const matchingVideos = currentIsDirectory ? videos : videos.filter((entry) => {
         const entryIdentity = normalizeWorkIdentity(parsedEntryIdentity(entry));
         return identity ? entryIdentity === identity : fileStem(entry.name).toLowerCase() === currentStem;
       });
@@ -151,6 +165,17 @@ function useLocalWorkMetadata(context: WorkContext, refresh: number) {
         else if (identityMatches.length === 1) nfoPath = identityMatches[0].path;
         else if (nfos.length === 1 && matchingVideos.length === 1) nfoPath = nfos[0].path;
       }
+
+      const workEntries = currentIsDirectory ? entries : entries.filter((entry) => {
+        if (entry.path === context.path) return true;
+        if (isPrimaryMedia(entry.kind)) return matchingVideos.some((video) => video.path === entry.path);
+        const entryIdentity = normalizeWorkIdentity(parsedEntryIdentity(entry));
+        if (identity && entryIdentity === identity) return true;
+        if (sidecarOwner(entry, matchingVideos)) return true;
+        if (entry.kind === "nfo" && matchingVideos.length === 1 && nfos.length === 1) return true;
+        if (entry.kind === "image" && matchingVideos.length === 1 && !entryIdentity) return true;
+        return false;
+      });
 
       let nfo: NFOPreviewResponse | undefined;
       let imageRefs: { role: string; path: string }[] = [];
@@ -190,9 +215,9 @@ function useLocalWorkMetadata(context: WorkContext, refresh: number) {
       const poster = uniqueImages.find((image) => /poster|cover|folder/i.test(image.role))
         || uniqueImages.find((image) => /poster|cover|folder/i.test(image.path))
         || uniqueImages[0];
-      if (active) setLocal({ nfoPath, nfo, videoPath, posterPath: poster?.path, images: uniqueImages });
+      if (active) setLocal({ nfoPath, nfo, videoPath, posterPath: poster?.path, images: uniqueImages, workEntries, directoryLoaded: true });
     }).catch(() => {
-      if (active) setLocal({ images: [] });
+      if (active) setLocal({ images: [], workEntries: [], directoryLoaded: true });
     });
     return () => { active = false; controller.abort(); };
   }, [context.identity, context.path, context.pathKind, context.root, refresh]);
@@ -327,8 +352,8 @@ function LocalImagePreview({ entry, root }: { entry: MediaDirectoryEntry; root: 
   }, [entry.path, open, root, attempt]);
 
   return <>
-    <button type="button" className="work-item-inline-action" disabled={!entry.previewable} onClick={() => setOpen(true)}>
-      {entry.previewable ? "预览图片" : "图片不可预览"}
+    <button type="button" className="work-item-file-btn" disabled={!entry.previewable} onClick={() => setOpen(true)}>
+      {entry.previewable ? "预览图片" : "不可预览"}
     </button>
     <PreviewDialog
       open={open}
@@ -479,13 +504,16 @@ function MediaContextFiles({ context, onReviewIdentity, resolvedVideoPath, fileR
   return (
     <section className="work-item-context-section" aria-labelledby="work-item-files-title">
       <div className="work-item-section-heading">
-        <div><h2 id="work-item-files-title"><AppIcon className="section-title-icon" name="folder" size={19} />文件与版本</h2><p>{context.path ? `${currentIsDirectory ? "当前目录内容" : "仅显示当前作品及可确认关联的同目录文件"}；可按需要指定配套文件归属。` : "从媒体目录或流程候选进入后，可查看来源文件与同目录配套文件。"}</p></div>
-        {context.root && context.path && <a href={`#/media?root=${encodeURIComponent(context.root)}&path=${encodeURIComponent(directoryPath)}`}>在媒体目录打开</a>}
+        <div>
+          <h2 id="work-item-files-title"><AppIcon className="section-title-icon" name="folder" size={19} />同目录文件</h2>
+          <p>{context.path ? `${currentIsDirectory ? "当前目录内的全部条目" : "仅列出与本作品关联的主媒体、NFO、图片和字幕"}。` : "当前来源还没有关联本地文件。"}</p>
+        </div>
+        {context.root && context.path && <a href={`#/media?root=${encodeURIComponent(context.root)}&path=${encodeURIComponent(directoryPath)}`}>在媒体目录打开 ↗</a>}
       </div>
-      {relatedFiles.length > 1 && <nav className="work-item-related-locations" aria-label="此作品的关联文件位置"><strong>此作品的其他文件位置</strong><ul>{relatedFiles.map((file) => <li key={`${file.root}:${file.path}`}><a aria-current={file.root === context.root && file.path === context.path ? "location" : undefined} href={workbenchHref({ ...context, root: file.root as MediaRoot, path: file.path, pathKind: (file.path_kind || "video") as MediaDirectoryEntry["kind"], focus: "files" })}>{file.root === "library" ? "媒体库" : file.root.startsWith("import:") ? "导入目录" : "目录"} · {file.path}</a></li>)}</ul></nav>}
+      {relatedFiles.length > 1 && <nav className="work-item-related-locations" aria-label="此作品的关联文件位置"><strong>其他已记录位置</strong><ul>{relatedFiles.map((file) => <li key={`${file.root}:${file.path}`}><a aria-current={file.root === context.root && file.path === context.path ? "location" : undefined} href={workbenchHref({ ...context, root: file.root as MediaRoot, path: file.path, pathKind: (file.path_kind || "video") as MediaDirectoryEntry["kind"], focus: "files" })}>{file.root === "library" ? "媒体库" : file.root.startsWith("import:") ? "导入目录" : "目录"} · {file.path}</a></li>)}</ul></nav>}
       {!context.path || !context.root ? <p className="work-item-state">当前来源没有本地路径上下文。</p>
         : loading ? <p className="work-item-state" role="status" aria-busy="true">正在读取目录内容…</p>
-            : error ? <div className="work-item-error" role="alert"><span>{error}</span><Button type="button" onClick={onFileRefresh}>重新读取</Button></div>
+          : error ? <div className="work-item-error" role="alert"><span>{error}</span><Button type="button" onClick={onFileRefresh}>重新读取</Button></div>
             : entries.length ? <>
               {associationError && <p className="work-item-error" role="alert">{associationError}</p>}
               {listing?.truncated && <p className="work-item-file-note" role="status">目录项目较多，列表已截断显示。</p>}
@@ -493,26 +521,64 @@ function MediaContextFiles({ context, onReviewIdentity, resolvedVideoPath, fileR
                 {entries.map((entry) => {
                   const owner = sidecarOwner(entry, videos);
                   const isContextFile = entry.path === context.path;
+                  const badge = entryKindBadge(entry);
+                  const isStrm = entry.kind === "strm" || (entry.kind === "video" && /\.strm$/i.test(entry.name));
                   const manualOwners = sidecarAssociations.filter((file) => file.root === context.root && file.path === entry.path);
                   const manualOwner = manualOwners.find((file) => file.video_path === associationVideoPath) || manualOwners[0];
                   const conflictingManualOwners = new Set(manualOwners.map((file) => file.video_path)).size > 1;
                   const manuallyAssociated = manualOwners.some((file) => file.video_path === associationVideoPath);
+
+                  let relationLabel = "";
+                  let relationTone = "muted";
+                  if (isContextFile) {
+                    relationLabel = "当前主文件";
+                    relationTone = "primary";
+                  } else if (conflictingManualOwners) {
+                    relationLabel = "人工归属冲突，需重设";
+                    relationTone = "warn";
+                  } else if (manuallyAssociated) {
+                    relationLabel = "已人工关联";
+                    relationTone = "ok";
+                  } else if (manualOwner) {
+                    relationLabel = `已关联至 ${manualOwner.video_path.split("/").pop()}`;
+                    relationTone = "muted";
+                  } else if (owner) {
+                    relationLabel = "自动匹配本作品";
+                    relationTone = "ok";
+                  } else if (["subtitle", "nfo", "image"].includes(entry.kind)) {
+                    relationLabel = "归属待确认";
+                    relationTone = "warn";
+                  }
+
                   return (
                     <li key={entry.path} className={isContextFile ? "is-context-file" : undefined}>
                       <div className="work-item-file-main">
-                        <strong title={entry.name}>{entry.name}</strong>
-                        <span>{entry.kind === "video" ? "视频" : entry.kind === "subtitle" ? "字幕" : entry.kind === "nfo" ? "NFO" : entry.kind === "image" ? "图片" : entry.kind === "directory" ? "目录" : entry.kind === "strm" ? "网盘 STRM 索引" : "其他文件"} · {entry.size.toLocaleString("zh-CN")} B</span>
-                        {(entry.identity?.number || entry.identity?.variants?.length) && <span>{entry.identity.number && `${entry.identity.confidence === "needs_review" ? "待核番号" : "识别番号"} ${entry.identity.number}`}{entry.identity.variants?.length ? ` · ${entry.identity.variants.join(" · ")}` : ""}</span>}
+                        <div className="work-item-file-title-row">
+                          <span className={`work-item-kind-pill tone-${badge.tone}`}>{badge.label}</span>
+                          <strong title={entry.name}>{entry.name}</strong>
+                        </div>
+                        <div className="work-item-file-meta">
+                          <span>{formatBytes(entry.size)}</span>
+                          {relationLabel && <span className={`work-item-file-status tone-${relationTone}`}>{relationLabel}</span>}
+                          {isStrm && <span>仅本地索引，视频保留在网盘</span>}
+                          {entry.identity?.number && <span>{entry.identity.confidence === "needs_review" ? "待核番号" : "番号"} {entry.identity.number}{entry.identity.variants?.length ? ` · ${entry.identity.variants.join(" · ")}` : ""}</span>}
+                        </div>
                       </div>
-                      <div className="work-item-file-relation">
-                        {entry.kind === "strm" && <span>整理本地索引和关联文件，视频本体保留在网盘</span>}
-                        {isContextFile ? <span>当前来源</span> : conflictingManualOwners ? <span>存在多个人工归属；整理计划会阻止执行，请重新指定</span> : manuallyAssociated ? <span>已人工关联到当前视频</span> : manualOwner ? <span>已人工关联到 {manualOwner.video_path.split("/").pop()}</span> : owner ? <span>按文件名和番号唯一关联至 {owner.name}</span> : ["subtitle", "nfo", "image"].includes(entry.kind) ? <span>同目录，归属不明确，保留待确认</span> : null}
+                      <div className="work-item-file-actions">
                         {entry.kind === "image" && context.root && <LocalImagePreview entry={entry} root={context.root} />}
-                        {!isContextFile && context.workId && context.identity && context.root && associationVideoPath && ["subtitle", "nfo", "image"].includes(entry.kind) && (!owner || manuallyAssociated || !!manualOwner || conflictingManualOwners) && <button type="button" className="work-item-inline-action" disabled={associationBusy === entry.path} onClick={() => void setManualAssociation(entry, manuallyAssociated && !conflictingManualOwners)}>{associationBusy === entry.path ? "正在保存…" : conflictingManualOwners ? "重设归属到当前视频" : manuallyAssociated ? "撤销关联" : manualOwner ? "改关联到当前视频" : "关联到当前视频"}</button>}
-                        {entry.kind === "nfo" && <button type="button" className="work-item-inline-action" onClick={() => void loadNFO(entry.path)}>{selectedNFO === entry.path ? "关闭 NFO" : "读取 NFO 证据"}</button>}
-                        {isPrimaryMedia(entry.kind) && entry.identity?.confidence === "needs_review" && entry.identity.number && <button type="button" className="work-item-inline-action" onClick={() => onReviewIdentity(entry.identity!.number!)}>核对文件名番号</button>}
-                        {entry.kind === "strm" && <button type="button" className="work-item-inline-action" onClick={() => void loadSTRM(entry.path)}>{selectedSTRM === entry.path ? "关闭引用" : "查看引用内容"}</button>}
-                        {isPrimaryMedia(entry.kind) && <a className="work-item-inline-action" href={workbenchHref({ ...context, identity: entry.identity?.confidence === "recognized" ? entry.identity.number || context.identity : context.identity, path: entry.path, pathKind: entry.kind, focus: "files" })}>设为当前文件</a>}
+                        {entry.kind === "nfo" && <button type="button" className="work-item-file-btn" onClick={() => void loadNFO(entry.path)}>{selectedNFO === entry.path ? "收起 NFO" : "查看 NFO"}</button>}
+                        {isStrm && <button type="button" className="work-item-file-btn" onClick={() => void loadSTRM(entry.path)}>{selectedSTRM === entry.path ? "收起引用" : "查看 STRM 引用"}</button>}
+                        {!isContextFile && context.workId && context.identity && context.root && associationVideoPath && ["subtitle", "nfo", "image"].includes(entry.kind) && (!owner || manuallyAssociated || !!manualOwner || conflictingManualOwners) && (
+                          <button type="button" className="work-item-file-btn" disabled={associationBusy === entry.path} onClick={() => void setManualAssociation(entry, manuallyAssociated && !conflictingManualOwners)}>
+                            {associationBusy === entry.path ? "保存中…" : conflictingManualOwners ? "重设归属" : manuallyAssociated ? "撤销关联" : manualOwner ? "改关联此视频" : "关联此视频"}
+                          </button>
+                        )}
+                        {isPrimaryMedia(entry.kind) && entry.identity?.confidence === "needs_review" && entry.identity.number && (
+                          <button type="button" className="work-item-file-btn" onClick={() => onReviewIdentity(entry.identity!.number!)}>核对番号</button>
+                        )}
+                        {!isContextFile && isPrimaryMedia(entry.kind) && (
+                          <a className="work-item-file-btn" href={workbenchHref({ ...context, identity: entry.identity?.confidence === "recognized" ? entry.identity.number || context.identity : context.identity, path: entry.path, pathKind: entry.kind, focus: "files" })}>设为当前文件</a>
+                        )}
                       </div>
                       {selectedNFO === entry.path && <div className="work-item-nfo-preview">{nfoLoading ? <p role="status">正在读取 NFO…</p> : nfoError ? <p role="alert">{nfoError}</p> : <>
                         {nfoEvidence?.warning && <p role="status">{nfoEvidence.warning}</p>}
@@ -592,9 +658,14 @@ export default function WorkItemWorkbenchPage({ context: routeContext, loading, 
   const [mediaServerItemURL, setMediaServerItemURL] = useState("");
   const [identityDraft, setIdentityDraft] = useState(context.identity || "");
   const [fileRefresh, setFileRefresh] = useState(0);
+  const [magnetOpen, setMagnetOpen] = useState(false);
+
   const identity = context.identity?.trim() || "";
   const title = context.title?.trim() || "";
+  const stage = resolveWorkStage(context);
+  const isStrm = isStrmMedia(context.path, context.pathKind);
   const localWork = useLocalWorkMetadata(context, fileRefresh);
+  const localSummary = useMemo(() => summarizeLocalEntries(localWork.workEntries), [localWork.workEntries]);
   const localNFO = localWork.nfo?.evidence;
   const nfoMetadata: Record<string, unknown> = localNFO?.valid ? {
     number: localNFO.number,
@@ -610,10 +681,10 @@ export default function WorkItemWorkbenchPage({ context: routeContext, loading, 
   } : {};
   const displayMetadata = { ...nfoMetadata, ...(metadataResult?.metadata || {}) };
   const sourceTitleIsFilename = /\.nfo$/i.test(title);
-  const displayTitle = String(displayMetadata.title || (sourceTitleIsFilename ? "" : title)).trim();
+  const rawDisplayTitle = String(displayMetadata.title || (sourceTitleIsFilename ? "" : title)).trim();
+  const displayTitle = identity ? stripLeadingIdentity(rawDisplayTitle, identity) : rawDisplayTitle;
   const localCover = useLocalImageURL(context.root, localWork.posterPath);
-  const activeFocus = context.focus === "files" || context.focus === "subtitle" ? "files"
-    : context.focus === "metadata" || context.focus === "operations" ? context.focus : context.operationId ? "operations" : "overview";
+  const activeTab: WorkbenchTab = normalizeWorkbenchTab(context.focus, context.operationId);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -636,7 +707,7 @@ export default function WorkItemWorkbenchPage({ context: routeContext, loading, 
       setContextResolutionError("");
       window.history.replaceState(null, "", workbenchHref({ ...routeContext, workId: work.work_id }));
     }).catch(() => {
-      if (active && !controller.signal.aborted) setContextResolutionError("作品上下文暂未保存；此链接仍可使用，连接恢复后可重新读取。 ");
+      if (active && !controller.signal.aborted) setContextResolutionError("作品上下文暂未保存；此链接仍可使用，连接恢复后可重新读取。");
     });
     return () => { active = false; controller.abort(); };
   }, [routeContext.workId, routeContext.identity, routeContext.title, routeContext.source, routeContext.sourceId, routeContext.root, routeContext.path, routeContext.pathKind, routeContext.candidateId]);
@@ -711,10 +782,10 @@ export default function WorkItemWorkbenchPage({ context: routeContext, loading, 
   const closeOperationDialog = () => {
     setSelectedOperation(undefined);
     setSelectedOperationError("");
-    window.location.hash = workbenchHref({ ...context, operationId: undefined, focus: activeFocus });
+    window.location.hash = workbenchHref({ ...context, operationId: undefined, focus: activeTab });
   };
   const openOperationDialog = (id: string) => {
-    window.location.hash = workbenchHref({ ...context, operationId: id, focus: activeFocus });
+    window.location.hash = workbenchHref({ ...context, operationId: id, focus: activeTab });
   };
   const reloadSelectedOperation = async (id: string) => {
     if (!loadOperationDetailRef.current) return;
@@ -775,21 +846,21 @@ export default function WorkItemWorkbenchPage({ context: routeContext, loading, 
   }, [context.workflowId, context.runId, context.candidateId, context.focus, candidateRefresh]);
 
   const effectiveVideoPath = isPrimaryMedia(context.pathKind) ? context.path : localWork.videoPath;
+  const directoryPath = workDirectoryPath(context);
+  const mediaBrowserHref = context.root && context.path
+    ? `#/media?root=${encodeURIComponent(context.root)}&path=${encodeURIComponent(directoryPath)}`
+    : "";
   const actionContext: WorkContext = {
     ...context,
-    title: displayTitle || title || undefined,
+    title: rawDisplayTitle || title || undefined,
     path: effectiveVideoPath || context.path,
-    pathKind: effectiveVideoPath ? "video" : context.pathKind,
+    pathKind: effectiveVideoPath ? (isStrm ? "strm" : "video") : context.pathKind,
   };
-  const workLinks = {
-    metadata: operationHref({ ...context, title: displayTitle || title || undefined }, "metadata"),
-    files: operationHref(actionContext, "folder"),
-    subtitle: operationHref(actionContext, "subtitle"),
-  };
+  const tabHref = (tab: WorkbenchTab) => workbenchHref({ ...context, operationId: undefined, focus: tab });
   const returnHref = context.workflowId
     ? workflowHref(context)
-    : context.root && context.path
-      ? `#/media?root=${encodeURIComponent(context.root)}&path=${encodeURIComponent(context.pathKind === "directory" ? context.path : parentPath(context.path))}`
+    : mediaBrowserHref
+      ? mediaBrowserHref
       : context.source === "aria2"
         ? "#/downloads"
         : context.source === "release_watch"
@@ -818,7 +889,7 @@ export default function WorkItemWorkbenchPage({ context: routeContext, loading, 
       return () => controller.abort();
     }
     const number = workNumberSearchTerm(identity);
-    const query = number || displayTitle || title;
+    const query = number || rawDisplayTitle || title;
     if (!query.trim()) return () => controller.abort();
     void request<UnifiedSearchResponse>("/search", {
       method: "POST",
@@ -836,17 +907,32 @@ export default function WorkItemWorkbenchPage({ context: routeContext, loading, 
       if (!controller.signal.aborted) setMediaServerItemURL("");
     });
     return () => controller.abort();
-  }, [context.source, context.sourceId, identity, title, displayTitle]);
-  const contextTabs: { id: "overview" | "files" | "metadata" | "operations"; label: string; icon: "home" | "folder" | "metadata" | "activity" }[] = [
+  }, [context.source, context.sourceId, identity, title, rawDisplayTitle]);
+
+  const contextTabs: { id: WorkbenchTab; label: string; icon: "home" | "folder" | "metadata" | "document" | "activity"; count?: number }[] = [
     { id: "overview", label: "概览", icon: "home" },
-    { id: "files", label: "文件与整理", icon: "folder" },
-    { id: "metadata", label: "元信息", icon: "metadata" },
-    { id: "operations", label: "操作记录", icon: "activity" },
+    { id: "files", label: stage === "library" ? "目录文件" : stage === "import" ? "文件与整理" : "文件", icon: "folder", count: localSummary.total || undefined },
+    { id: "metadata", label: stage === "library" ? "元信息与刮削" : "元信息", icon: "metadata" },
+    { id: "subtitle", label: "字幕", icon: "document", count: localSummary.subtitleCount || undefined },
+    { id: "operations", label: "操作记录", icon: "activity", count: operations.length || undefined },
   ];
+
+  const stageBadge = stage === "library"
+    ? { label: "已入库 · 媒体库", tone: "library" }
+    : stage === "import"
+      ? { label: "待整理 · 导入目录", tone: "import" }
+      : { label: "未入库 · 外部来源", tone: "external" };
+
   const metadataSection = <section className="work-item-context-section" aria-labelledby="work-item-metadata-title">
     <div className="work-item-section-heading">
-      <div><h2 id="work-item-metadata-title"><AppIcon className="section-title-icon" name="metadata" size={19} />元信息</h2><p>{latestMetadataOperation ? `最近一次成功查询：${shortDate(latestMetadataOperation.updated_at)}。字段来源随结果保留。` : localWork.nfoPath ? `已从本地 NFO 读取作品资料：${localWork.nfoPath.split("/").pop()}` : "完成元数据查询后，这里展示字段来源与不同来源的差异。"}</p></div>
-      {latestMetadataOperation && <button type="button" className="work-item-inline-action" onClick={() => openOperationDialog(latestMetadataOperation.id)}>查看查询记录</button>}
+      <div>
+        <h2 id="work-item-metadata-title"><AppIcon className="section-title-icon" name="metadata" size={19} />当前作品资料</h2>
+        <p>{latestMetadataOperation ? `最近一次在线查询：${shortDate(latestMetadataOperation.updated_at)}，字段来源已保留。` : localWork.nfoPath ? `读取自本地 NFO：${localWork.nfoPath.split("/").pop()}` : "暂无本地 NFO 或在线查询记录。"}</p>
+      </div>
+      <div className="work-item-heading-links">
+        {latestMetadataOperation && <button type="button" className="work-item-inline-action" onClick={() => openOperationDialog(latestMetadataOperation.id)}>查看查询记录</button>}
+        {activeTab === "overview" && <a href={tabHref("metadata")}>{stage === "library" ? "去重新刮削 →" : "去查询元信息 →"}</a>}
+      </div>
     </div>
     {metadataLoading ? <p className="work-item-state" role="status" aria-busy="true">正在读取元信息…</p>
       : metadataError ? <p className="work-item-error" role="alert">{metadataError}</p>
@@ -854,10 +940,10 @@ export default function WorkItemWorkbenchPage({ context: routeContext, loading, 
           {metadataResult?.needs_review && <p className="work-item-file-note" role="status">来源结果存在待核对字段。核对后可从操作记录或关联流程继续处理。</p>}
           {localNFO?.warning && <p className="work-item-file-note" role="status">{localNFO.warning}</p>}
           {!!metadataEntries.length && <dl className="work-item-metadata-list">
-            {metadataEntries.map(([key, value]) => <div key={key}><dt>{metadataFieldLabels[key]}</dt><dd><MetadataValue field={key} value={value} actorLinks={(metadata?.actor_links || {}) as Record<string, string>} /><small>{metadataResult?.provenance?.[key] ? <MetadataSourceLink source={metadataResult.provenance[key]} /> : nfoMetadata[key] !== undefined ? `本地 NFO · ${localWork.nfoPath?.split("/").pop() || ""}` : null}</small></dd></div>)}
+            {metadataEntries.map(([key, value]) => <div key={key} className={key === "description" || key === "title" ? "is-wide" : undefined}><dt>{metadataFieldLabels[key]}</dt><dd><MetadataValue field={key} value={value} actorLinks={(metadata?.actor_links || {}) as Record<string, string>} /><small>{metadataResult?.provenance?.[key] ? <MetadataSourceLink source={metadataResult.provenance[key]} /> : nfoMetadata[key] !== undefined ? `本地 NFO · ${localWork.nfoPath?.split("/").pop() || ""}` : null}</small></dd></div>)}
           </dl>}
           {!!localWork.images.length && context.root && <div className="work-item-gallery-section" aria-label="本地作品预览图">
-            <h3>作品预览图</h3>
+            <h3>本地图片（{localWork.images.length} 张）</h3>
             <div className="work-item-gallery">{localWork.images.map((image) => <LocalArtworkTile key={`${image.role}:${image.path}`} root={context.root!} image={image} />)}</div>
           </div>}
           {Object.entries(metadataResult?.differences || {}).length > 0 && <details className="work-item-differences"><summary>查看来源差异（{Object.keys(metadataResult?.differences || {}).length} 项）</summary>
@@ -874,8 +960,9 @@ export default function WorkItemWorkbenchPage({ context: routeContext, loading, 
             <small>{suggestion.adapter || suggestion.upstream || "当前流程来源"}</small>
           </article>)}
         </div> : latestMetadataOperation ? <p className="work-item-state">最近一次查询没有可展示的字段。</p>
-          : <div className="work-item-empty-action"><p>还没有查询过这个作品的元信息。</p><a href={workLinks.metadata} aria-disabled={!identity} onClick={(event) => { if (!identity) event.preventDefault(); }}>查询元信息 <span aria-hidden="true">→</span></a></div>}
+          : <div className="work-item-empty-action"><p>还没有本地 NFO 或在线元信息记录。</p><a href={tabHref("metadata")} aria-disabled={!identity} onClick={(event) => { if (!identity) event.preventDefault(); }}>{stage === "library" ? "去重新刮削" : "去查询元信息"} <span aria-hidden="true">→</span></a></div>}
   </section>;
+
   const workflowSection = (context.workflowId || context.runId || context.candidateId) ? <section className="work-item-context-section" aria-labelledby="work-item-flow-title">
     <div className="work-item-section-heading"><div><h2 id="work-item-flow-title"><AppIcon className="section-title-icon" name="workflow" size={19} />关联流程</h2><p>只展示当前作品所属的运行。</p></div><a href={workflowHref(context)}>查看流程任务</a></div>
     {candidateLoading ? <p className="work-item-state" role="status" aria-busy="true">正在读取候选状态…</p>
@@ -894,26 +981,48 @@ export default function WorkItemWorkbenchPage({ context: routeContext, loading, 
       {context.candidateId && <div><dt>候选</dt><dd><code>{context.candidateId}</code></dd></div>}
     </dl>
   </section> : null;
-  const operationsSection = <section className="work-item-context-section" aria-labelledby="work-item-history-title">
-    <div className="work-item-section-heading">
-      <div><h2 id="work-item-history-title"><AppIcon className="section-title-icon" name="activity" size={19} />独立操作</h2><p>{identity ? `展示 ${identity} 的独立操作；流程步骤单独列在关联流程中。` : "补充作品编号后可汇总相关记录。"}</p></div>
-      <Button type="button" className="text-button" onClick={onRefresh} disabled={loading || itemsLoading}>刷新</Button>
-    </div>
-    {itemsLoading ? <p className="work-item-state" role="status" aria-busy="true">正在读取操作记录…</p>
-      : error ? <div className="work-item-error" role="alert"><span>{error}</span><Button type="button" onClick={onRefresh}>重试</Button></div>
-        : operations.length ? <ul className="work-item-operation-list">{operations.map((item) => <li key={item.id}>
-          <button type="button" className="work-item-operation-open" onClick={() => openOperationDialog(item.id)}>
-            <span><strong>{kindLabels[item.kind] || item.kind}</strong><small>{item.error_message || item.error_code || shortDate(item.updated_at)}</small></span>
-            <span key={item.status} className={`work-item-operation-status status-${item.status} avda-state-change`}>{item.status === "running" && <AppIcon className="avda-status-spinner" name="refresh" size={13} />}{statusLabels[item.status] || item.status}</span><span aria-hidden="true">›</span>
-          </button>
-        </li>)}</ul> : <p className="work-item-state">{identity ? "这个作品还没有独立操作记录。可以从页面上方选择一项能力开始处理。" : "来源已带入；补充作品编号后即可开始操作。"}</p>}
-  </section>;
+
+  const renderOperationsSection = (limit?: number) => {
+    const visibleOperations = limit ? operations.slice(0, limit) : operations;
+    const hasMore = Boolean(limit && operations.length > limit);
+    return <section className="work-item-context-section" aria-labelledby="work-item-history-title">
+      <div className="work-item-section-heading">
+        <div>
+          <h2 id="work-item-history-title"><AppIcon className="section-title-icon" name="activity" size={19} />{limit ? "最近操作" : "操作记录"}</h2>
+          <p>{identity ? `${identity} 的独立操作记录，点击可查看详情与日志。` : "补充作品编号后可汇总相关记录。"}</p>
+        </div>
+        <Button type="button" className="text-button" onClick={onRefresh} disabled={loading || itemsLoading}>刷新</Button>
+      </div>
+      {itemsLoading ? <p className="work-item-state" role="status" aria-busy="true">正在读取操作记录…</p>
+        : error ? <div className="work-item-error" role="alert"><span>{error}</span><Button type="button" onClick={onRefresh}>重试</Button></div>
+          : visibleOperations.length ? <>
+            <ul className="work-item-operation-list">{visibleOperations.map((item) => <li key={item.id}>
+              <button type="button" className="work-item-operation-open" onClick={() => openOperationDialog(item.id)}>
+                <span><strong>{kindLabels[item.kind] || item.kind}</strong><small>{item.error_message || item.error_code || shortDate(item.updated_at)}</small></span>
+                <span key={item.status} className={`work-item-operation-status status-${item.status} avda-state-change`}>{item.status === "running" && <AppIcon className="avda-status-spinner" name="refresh" size={13} />}{statusLabels[item.status] || item.status}</span><span aria-hidden="true">›</span>
+              </button>
+            </li>)}</ul>
+            {hasMore && <a className="work-item-more-link" href={tabHref("operations")}>查看全部 {operations.length} 条记录 →</a>}
+          </> : <p className="work-item-state">{identity ? "还没有独立操作记录。" : "补充作品编号后即可开始操作。"}</p>}
+    </section>;
+  };
+
+  const jumpToRescrape = () => {
+    window.location.hash = tabHref("metadata");
+    window.setTimeout(() => document.getElementById("work-item-library-rescrape")?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+  };
+
+  const jumpToFolderOrganize = () => {
+    window.location.hash = tabHref("files");
+    window.setTimeout(() => document.getElementById("operation-folder-preview")?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+  };
 
   return (
     <section className="work-item-page" aria-labelledby="work-item-title">
       <nav className="work-item-breadcrumb" aria-label="面包屑导航">
         <a href={returnHref}>{returnLabel}</a><span aria-hidden="true">/</span><strong>作品工作台</strong>
       </nav>
+
       <header className="work-item-hero">
         <div className="work-item-cover-frame">
           {localCover ? <img className="work-item-hero-cover" src={localCover} alt={`${identity || displayTitle || "作品"}本地封面`} />
@@ -922,7 +1031,11 @@ export default function WorkItemWorkbenchPage({ context: routeContext, loading, 
               : <div className="work-item-cover-placeholder"><AppIcon name="film" size={31} /><span>作品封面</span><strong>{identity || "待识别"}</strong></div>}
         </div>
         <div className="work-item-hero-content">
-          <p className="work-item-eyebrow">作品工作台 <span aria-hidden="true">·</span> {sourceLabel(context)}</p>
+          <div className="work-item-eyebrow">
+            <span className={`work-item-stage-pill tone-${stageBadge.tone}`}>{stageBadge.label}</span>
+            <span>来源 · {sourceLabel(context)}</span>
+            {isStrm && <span className="work-item-stage-pill tone-strm">STRM 索引</span>}
+          </div>
           <h1 id="work-item-title">{identity || displayTitle || "未识别作品"}</h1>
           {identity && displayTitle && displayTitle !== identity && <p className="work-item-title-line">{displayTitle}</p>}
           <div className="work-item-identity-row">
@@ -938,68 +1051,232 @@ export default function WorkItemWorkbenchPage({ context: routeContext, loading, 
             <div><Button className="primary" type="submit" disabled={!identityDraft.trim() || identitySaving}>{identitySaving ? "正在保存…" : "保存并应用"}</Button><Button type="button" disabled={identitySaving} onClick={() => { setIdentityDraft(identity); setIdentityEditing(false); setIdentitySaveError(""); }}>取消</Button></div>
           </form>}
           {contextResolutionError && <p className="work-item-context-note" role="status">{contextResolutionError}</p>}
-          {context.path && <p className="work-item-path">{context.root === "library" ? "媒体库" : "导入目录"} / <code>{context.path}</code></p>}
-          {context.sourceId && <p className="work-item-source-id">来源记录 {context.sourceId}</p>}
+          {context.path && <p className="work-item-path">
+            <span>{context.root === "library" ? "媒体库" : "导入目录"}</span>
+            <code>{context.path}</code>
+            {mediaBrowserHref && <a href={mediaBrowserHref}>打开目录 ↗</a>}
+          </p>}
         </div>
-        <nav className="work-item-hero-actions" aria-label="作品操作">
-          {context.root === "library" && context.path ? (
-            <a className="work-item-action-primary" href={workbenchHref({ ...context, operationId: undefined, focus: "metadata" })} onClick={(event) => {
-              event.preventDefault();
-              window.location.hash = workbenchHref({ ...context, operationId: undefined, focus: "metadata" });
-              window.setTimeout(() => document.getElementById("work-item-library-rescrape")?.scrollIntoView({ behavior: "smooth", block: "start" }), 40);
-            }}><AppIcon name="refresh" size={18} /><span><strong>重新刮削元数据</strong><small>重新查询并预览 NFO / 海报 / 横版图差异</small></span></a>
+
+        <nav className="work-item-hero-actions" aria-label="快捷操作">
+          {stage === "library" ? (
+            <button type="button" className="work-item-action-primary" onClick={jumpToRescrape}>
+              <AppIcon name="refresh" size={17} />
+              <span><strong>重新刮削元数据</strong><small>更新 NFO、海报与横版图</small></span>
+            </button>
+          ) : stage === "import" ? (
+            <button type="button" className="work-item-action-primary" disabled={!identity || !supportsMediaActions} onClick={jumpToFolderOrganize}>
+              <AppIcon name="folder" size={17} />
+              <span><strong>预览文件整理</strong><small>{identity && supportsMediaActions ? "规划入库路径与配套文件" : "先确认番号与主媒体文件"}</small></span>
+            </button>
           ) : (
-            <a className="work-item-action-primary" href={workLinks.files} aria-disabled={!identity || !context.path || !context.root?.startsWith("import") || !supportsMediaActions} onClick={(event) => { if (!identity || !context.path || !context.root?.startsWith("import") || !supportsMediaActions) event.preventDefault(); }}><AppIcon name="folder" size={18} /><span><strong>预览文件整理</strong><small>{context.path && context.root?.startsWith("import") && supportsMediaActions ? "核对配套文件与目标位置" : "需要导入目录中的视频或目录"}</small></span></a>
+            <a className="work-item-action-primary" href={tabHref("metadata")} aria-disabled={!identity} onClick={(event) => { if (!identity) event.preventDefault(); }}>
+              <AppIcon name="metadata" size={17} />
+              <span><strong>查询元信息</strong><small>{identity ? "拉取封面、演员与简介" : "先补充作品编号"}</small></span>
+            </a>
           )}
-          <a className="work-item-action-secondary" href={workLinks.metadata} aria-disabled={!identity} onClick={(event) => { if (!identity) event.preventDefault(); }}><AppIcon name="metadata" size={18} /><span><strong>查询元信息</strong><small>{identity ? "查看来源、演员与资料差异" : "先补充作品编号"}</small></span></a>
-          <AddToReleaseListButton compact className="work-item-add-list-action" work={{ number: identity || undefined, title: displayTitle || context.title || identity || "未命名作品", date: context.releaseDate, cover_url: context.coverUrl, source: context.source, source_id: context.sourceId, source_url: context.sourceURL, source_path: context.path }} />
-          <a className="work-item-action-secondary" href={workLinks.subtitle} aria-disabled={!identity || !supportsSubtitleSearch} onClick={(event) => { if (!identity || !supportsSubtitleSearch) event.preventDefault(); }}><AppIcon name="document" size={18} /><span><strong>查找字幕</strong><small>{supportsSubtitleSearch ? isPrimaryMedia(context.pathKind) ? "查看可用字幕并选择下载" : "已定位到本作品的主媒体文件" : "当前目录没有唯一匹配的主媒体文件"}</small></span></a>
-          <small>单项操作会单独记录，不会自动运行完整流程。</small>
+          <div className="work-item-hero-secondary-grid">
+            <a className="work-item-action-compact" href={tabHref("subtitle")} aria-disabled={!supportsSubtitleSearch} onClick={(event) => { if (!supportsSubtitleSearch) event.preventDefault(); }}>
+              <AppIcon name="document" size={15} />
+              <span>查找字幕</span>
+            </a>
+            <button type="button" className="work-item-action-compact" disabled={!identity} aria-haspopup="dialog" onClick={() => setMagnetOpen(true)}>
+              <AppIcon name="search" size={15} />
+              <span>查看磁力</span>
+            </button>
+          </div>
+          <AddToReleaseListButton compact className="work-item-add-list-action" work={{ number: identity || undefined, title: rawDisplayTitle || context.title || identity || "未命名作品", date: context.releaseDate, cover_url: context.coverUrl, source: context.source, source_id: context.sourceId, source_url: context.sourceURL, source_path: context.path }} />
         </nav>
       </header>
 
       <nav className="work-item-tabs" aria-label="作品工作台分区">
-        {contextTabs.map((tab) => <a key={tab.id} href={workbenchHref({ ...context, operationId: undefined, focus: tab.id })} aria-current={activeFocus === tab.id ? "page" : undefined}><AppIcon name={tab.icon} size={16} />{tab.label}</a>)}
+        {contextTabs.map((tab) => (
+          <a key={tab.id} href={tabHref(tab.id)} aria-current={activeTab === tab.id ? "page" : undefined}>
+            <AppIcon name={tab.icon} size={16} />
+            <span>{tab.label}</span>
+            {tab.count !== undefined && <span className="work-item-tab-count">{tab.count}</span>}
+          </a>
+        ))}
       </nav>
 
       <div className="work-item-layout">
         <div className="work-item-main-column">
-          {(activeFocus === "overview" || activeFocus === "files") && <>
-            <MediaContextFiles context={context} resolvedVideoPath={localWork.videoPath} fileRefresh={fileRefresh} onFileRefresh={() => setFileRefresh((value) => value + 1)} onReviewIdentity={(candidate) => { setIdentityDraft(candidate); setIdentityEditing(true); setIdentitySaveError(""); }} />
-            <MagnetLinks identity={identity} />
-            {activeFocus === "files" && actionComposer}
+          {activeTab === "overview" && <>
+            {metadataSection}
+            {context.root && context.path ? (
+              <section className="work-item-context-section" aria-labelledby="work-item-overview-files-title">
+                <div className="work-item-section-heading">
+                  <div>
+                    <h2 id="work-item-overview-files-title"><AppIcon className="section-title-icon" name="folder" size={19} />目录文件速览</h2>
+                    <p>{localWork.directoryLoaded ? `共发现 ${localSummary.total} 个关联文件。` : "正在扫描同目录文件…"}</p>
+                  </div>
+                  <a href={tabHref("files")}>管理全部文件 →</a>
+                </div>
+                {localWork.directoryLoaded && localSummary.total > 0 ? <>
+                  <div className="work-item-overview-chips">
+                    <span>{localSummary.strmCount ? `STRM 索引 ${localSummary.strmCount}` : `视频 ${localSummary.mediaCount}`}</span>
+                    <span>NFO {localSummary.nfoCount}</span>
+                    <span>图片 {localSummary.imageCount}</span>
+                    <span>字幕 {localSummary.subtitleCount}</span>
+                  </div>
+                  <ul className="work-item-compact-file-list">
+                    {localWork.workEntries.slice(0, 5).map((entry) => {
+                      const badge = entryKindBadge(entry);
+                      return (
+                        <li key={entry.path}>
+                          <span className={`work-item-kind-pill tone-${badge.tone}`}>{badge.label}</span>
+                          <strong title={entry.name}>{entry.name}</strong>
+                          <span>{formatBytes(entry.size)}</span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                  {localWork.workEntries.length > 5 && <a className="work-item-more-link" href={tabHref("files")}>还有 {localWork.workEntries.length - 5} 个文件，查看完整列表 →</a>}
+                </> : localWork.directoryLoaded ? <p className="work-item-state">当前目录暂无可关联的同作品文件。</p> : null}
+              </section>
+            ) : (
+              <section className="work-item-context-section work-item-stage-callout">
+                <div>
+                  <h2>尚未关联本地文件</h2>
+                  <p>当前条目来自外部来源（{sourceLabel(context)}），尚未在媒体库或导入目录中定位到本地文件。你可以先查询元信息、检索磁力或加入清单。</p>
+                </div>
+                <div className="work-item-stage-callout-actions">
+                  <Button type="button" onClick={() => setMagnetOpen(true)} disabled={!identity}>查看磁力链接</Button>
+                  <a className="work-item-inline-action" href="#/media">前往媒体目录</a>
+                </div>
+              </section>
+            )}
           </>}
-          {(activeFocus === "overview" || activeFocus === "metadata") && <>
-            {context.root === "library" && context.path && workDirectoryPath(context) && (
+
+          {activeTab === "files" && <>
+            <MediaContextFiles
+              context={context}
+              resolvedVideoPath={localWork.videoPath}
+              fileRefresh={fileRefresh}
+              onFileRefresh={() => setFileRefresh((value) => value + 1)}
+              onReviewIdentity={(candidate) => { setIdentityDraft(candidate); setIdentityEditing(true); setIdentitySaveError(""); }}
+            />
+            {stage === "import" && actionComposer}
+            {stage === "library" && (
+              <section className="work-item-context-section work-item-stage-callout" aria-label="媒体库文件提示">
+                <div>
+                  <h2>此作品已位于媒体库，无需重复导入整理</h2>
+                  <p>文件整理功能仅用于将「导入目录」中的待处理文件规划并移动到媒体库。如需刷新本作品的 NFO、海报或横版图，请直接执行重新刮削。</p>
+                </div>
+                <div className="work-item-stage-callout-actions">
+                  <Button type="button" className="primary" onClick={jumpToRescrape}>前往重新刮削</Button>
+                  {mediaBrowserHref && <a className="work-item-inline-action" href={mediaBrowserHref}>在媒体目录查看 ↗</a>}
+                </div>
+              </section>
+            )}
+          </>}
+
+          {activeTab === "metadata" && <>
+            {stage === "library" && directoryPath && (
               <LibraryRescrapePanel
-                targetPath={workDirectoryPath(context)}
+                targetPath={directoryPath}
                 initialIdentity={identity}
                 workContextID={context.workId}
                 onCompleted={() => { setFileRefresh((value) => value + 1); onRefresh(); }}
               />
             )}
             {metadataSection}
-            {activeFocus === "metadata" && actionComposer}
+            {stage === "library" ? (
+              <details className="work-item-secondary-disclosure">
+                <summary>仅在线查询元数据（只读预览，不修改本地 NFO 或图片）</summary>
+                <div className="work-item-secondary-disclosure-body">{actionComposer}</div>
+              </details>
+            ) : (
+              actionComposer
+            )}
           </>}
-          {activeFocus === "operations" && operationsSection}
+
+          {activeTab === "subtitle" && <>
+            <section className="work-item-context-section" aria-labelledby="work-item-local-subtitles-title">
+              <div className="work-item-section-heading">
+                <div>
+                  <h2 id="work-item-local-subtitles-title"><AppIcon className="section-title-icon" name="document" size={19} />当前目录本地字幕</h2>
+                  <p>{!context.root || !context.path ? "未关联本地文件，无法检查目录内已有字幕。" : localWork.directoryLoaded ? (localSummary.subtitleCount ? `已发现 ${localSummary.subtitleCount} 个字幕文件。` : "当前目录还没有本地字幕文件，可在下方搜索下载。") : "正在检查目录字幕…"}</p>
+                </div>
+                {context.root && context.path && <a href={tabHref("files")}>查看全部目录文件 →</a>}
+              </div>
+              {localSummary.subtitleEntries.length > 0 && (
+                <ul className="work-item-compact-file-list">
+                  {localSummary.subtitleEntries.map((entry) => (
+                    <li key={entry.path}>
+                      <span className="work-item-kind-pill tone-subtitle">字幕</span>
+                      <strong title={entry.name}>{entry.name}</strong>
+                      <span>{formatBytes(entry.size)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+            {actionComposer}
+          </>}
+
+          {activeTab === "operations" && renderOperationsSection()}
         </div>
 
-        <aside className="work-item-side-column" aria-label="作品上下文与流程状态">
-          <section className="work-item-context-section work-item-source-card" aria-labelledby="work-item-context-title">
-            <div className="work-item-section-heading"><div><h2 id="work-item-context-title">处理上下文</h2><p>当前作品的来源与定位</p></div></div>
-            <dl>
-              <div><dt>来源</dt><dd>{sourceLabel(context)}</dd></div>
-              {context.sourceId && <div><dt>来源记录</dt><dd><code>{context.sourceId}</code></dd></div>}
-              {context.path && <div><dt>媒体路径</dt><dd>{context.root === "library" ? "媒体库" : "导入目录"} / <code>{context.path}</code></dd></div>}
-              {!context.path && !context.sourceId && <div><dt>作品编号</dt><dd>{identity || "尚未提供"}</dd></div>}
+        <aside className="work-item-side-column" aria-label="作品状态与流程">
+          <section className="work-item-context-section work-item-status-card" aria-labelledby="work-item-status-title">
+            <div className="work-item-section-heading">
+              <div><h2 id="work-item-status-title">作品资产状态</h2><p>本地配套与媒体服务核对</p></div>
+            </div>
+            <dl className="work-item-checklist">
+              <div>
+                <dt>位置</dt>
+                <dd>{stage === "library" ? "媒体库（已入库）" : stage === "import" ? "导入目录（待整理）" : "仅外部来源"}</dd>
+              </div>
+              <div>
+                <dt>主媒体</dt>
+                <dd>{effectiveVideoPath ? (isStrm ? "STRM 索引文件" : "本地视频文件") : "未定位"}</dd>
+              </div>
+              <div>
+                <dt>NFO 资料</dt>
+                <dd>
+                  {localWork.nfoPath ? <span className="is-ok">已就绪</span> : <span className="is-missing">缺失</span>}
+                  {!localWork.nfoPath && stage === "library" && <button type="button" className="work-item-inline-action" onClick={jumpToRescrape}>去刮削</button>}
+                </dd>
+              </div>
+              <div>
+                <dt>封面与图片</dt>
+                <dd>{localWork.images.length ? <span className="is-ok">{localWork.images.length} 张</span> : <span className="is-missing">暂无本地图</span>}</dd>
+              </div>
+              <div>
+                <dt>本地字幕</dt>
+                <dd>
+                  {localSummary.subtitleCount ? <span className="is-ok">{localSummary.subtitleCount} 个</span> : <span className="is-missing">暂无</span>}
+                  {supportsSubtitleSearch && activeTab !== "subtitle" && <a className="work-item-inline-action" href={tabHref("subtitle")}>查找</a>}
+                </dd>
+              </div>
+              {mediaServerItemURL && (
+                <div>
+                  <dt>媒体服务器</dt>
+                  <dd><a className="work-item-inline-action" href={mediaServerItemURL} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">打开条目 ↗</a></dd>
+                </div>
+              )}
             </dl>
+            {(context.workId || context.sourceId || context.path) && (
+              <details className="work-item-tech-details">
+                <summary>技术标识与完整路径</summary>
+                <dl>
+                  <div><dt>来源</dt><dd>{sourceLabel(context)}</dd></div>
+                  {context.sourceId && <div><dt>来源记录</dt><dd><code>{context.sourceId}</code></dd></div>}
+                  {context.workId && <div><dt>工作台 ID</dt><dd><code>{context.workId}</code></dd></div>}
+                  {context.path && <div><dt>相对路径</dt><dd><code>{context.path}</code></dd></div>}
+                </dl>
+              </details>
+            )}
           </section>
           {workflowSection}
-          {activeFocus === "overview" && operationsSection}
+          {activeTab === "overview" && renderOperationsSection(5)}
         </aside>
       </div>
 
       <footer className="work-item-footer"><span>此作品链接可复制并在刷新后恢复；路径只包含已配置根目录内的相对路径。</span></footer>
+
+      <MagnetLinks identity={identity} open={magnetOpen} onClose={() => setMagnetOpen(false)} />
 
       <OperationDetailDialog
         open={Boolean(context.operationId)}
@@ -1026,7 +1303,7 @@ export default function WorkItemWorkbenchPage({ context: routeContext, loading, 
         }}
         onRetry={onRetryOperation || (async () => { throw new Error("当前无法重试操作。"); })}
         onApply={onApplyPreview || (async () => { throw new Error("当前无法提交整理。"); })}
-        onContinueWithMetadata={(operation) => { window.location.hash = operationHref({ ...context, identity: operation.media_key || context.identity }, "folder", operation.id); }}
+        onContinueWithMetadata={(operation) => { window.location.hash = operationHref({ ...actionContext, identity: operation.media_key || context.identity }, "folder", operation.id); }}
       />
     </section>
   );
