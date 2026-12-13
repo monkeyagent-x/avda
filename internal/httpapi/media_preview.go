@@ -213,6 +213,9 @@ func (s *server) buildMediaCatalog(r *http.Request) (mediaCatalogResponse, error
 		if response.Items[i].Sources == nil {
 			response.Items[i].Sources = []string{response.Items[i].Source}
 		}
+		if response.Items[i].Actors == nil {
+			response.Items[i].Actors = []string{}
+		}
 	}
 	return response, nil
 }

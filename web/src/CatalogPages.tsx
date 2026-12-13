@@ -88,7 +88,7 @@ function CatalogSources({ sources, onRefresh }: { sources: MediaCatalog["sources
   return <section className="catalog-sources" aria-label="目录数据来源"><span className="catalog-sources-title">数据来源</span>{sources.map((source) => <span className={`catalog-source status-${source.status}`} key={source.id} title={source.detail || source.name}><strong>{source.name}</strong><small>{statusLabel[source.status] || source.status}{source.count ? ` · ${source.count}` : ""}</small></span>)}<button className="catalog-refresh" type="button" onClick={onRefresh}>刷新来源</button></section>;
 }
 
-function localStatus(item: MediaCatalogItem) { return item.is_local ? "本地" : item.sources.includes("jellyfin") ? "Jellyfin" : item.local_known ? "未收录" : "未确认"; }
+function localStatus(item: MediaCatalogItem) { return item.is_local ? "本地" : (item.sources || []).includes("jellyfin") ? "Jellyfin" : item.local_known ? "未收录" : "未确认"; }
 
 function CatalogStatus({ loading, error, count, truncated, onRefresh }: { loading: boolean; error: string; count: number; truncated?: boolean; onRefresh: () => void }) {
   if (loading) return <p className="catalog-state" role="status">正在读取已配置的媒体目录…</p>;
@@ -142,7 +142,7 @@ export function ActorBrowsePage({ onOpenWork, selectedActor = "" }: { onOpenWork
       const key = (hit.number || "").replace(/[\s-]+/g, "").toUpperCase();
       const existing = byNumber.get(key);
       if (existing) {
-        byNumber.set(key, { ...existing, sources: [...new Set([...existing.sources, "javdb"])] });
+        byNumber.set(key, { ...existing, sources: [...new Set([...(existing.sources || []), "javdb"])] });
         continue;
       }
       byNumber.set(key || `javdb:${hit.video_id}`, {
@@ -170,7 +170,7 @@ export function ActorBrowsePage({ onOpenWork, selectedActor = "" }: { onOpenWork
       {javdbLoading && !javdbWorks && <p className="catalog-state">正在读取 JavDB 演员作品列表…</p>}
       {javdbError && !javdbWorks && <p className="catalog-state is-error" role="alert">{javdbError}</p>}
       {javdbWorks?.error && <p className="catalog-truncated" role="status">{javdbWorks.error}，当前显示缓存内容。</p>}
-      <div className="catalog-work-grid">{actorWorks.map((item) => <button type="button" className="catalog-work-card" key={item.id} onClick={() => openItem(item, onOpenWork)}><CatalogCover item={item} /><span className="catalog-work-copy"><strong>{item.number || "番号未识别"}</strong><span>{item.title}</span><small>{item.maker || item.root_label || item.sources.join(" · ")}</small><small className={item.is_local ? "catalog-local-present" : "catalog-local-absent"}>{localStatus(item)}</small></span></button>)}</div>
+      <div className="catalog-work-grid">{actorWorks.map((item) => <button type="button" className="catalog-work-card" key={item.id} onClick={() => openItem(item, onOpenWork)}><CatalogCover item={item} /><span className="catalog-work-copy"><strong>{item.number || "番号未识别"}</strong><span>{item.title}</span><small>{item.maker || item.root_label || (item.sources || []).join(" · ")}</small><small className={item.is_local ? "catalog-local-present" : "catalog-local-absent"}>{localStatus(item)}</small></span></button>)}</div>
     </section> : <section className="actor-index" aria-label="演员索引">
       <div className="catalog-toolbar"><label className="catalog-search-field"><span className="sr-only">筛选演员</span><AppIcon name="search" size={17} /><Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="按演员姓名筛选" /></label><span className="catalog-result-count">{visible.length} 位演员 · {items.length} 部作品</span></div>
       {visible.length ? <div className="actor-index-list">{visible.map(({ name, works }) => <button type="button" className="actor-index-row" key={name} onClick={() => openActor(name)}><span className="actor-monogram">{name.slice(0, 1)}</span><strong>{name}</strong><span className="actor-work-count">{works.length} 部作品</span><span className="actor-work-samples">{works.slice(0, 3).map((work) => work.number || work.title).join("　·　")}</span><span className="actor-row-arrow" aria-hidden="true">↗</span></button>)}</div> : <p className="catalog-state">没有匹配的演员资料。演员名来自本地 NFO。</p>}
@@ -188,7 +188,7 @@ export function WorkIndexPage({ onOpenWork }: { onOpenWork: (context: WorkContex
   const filtered = useMemo(() => {
     const p = prefix.trim().replace(/[\s-]+/g, "").toLocaleUpperCase();
     const q = query.trim().toLocaleLowerCase();
-    return items.filter((item) => (!p || (item.number || "").replace(/[\s-]+/g, "").toLocaleUpperCase().startsWith(p)) && (!maker || item.maker === maker) && (!q || `${item.number || ""} ${item.title} ${item.actors.join(" ")}`.toLocaleLowerCase().includes(q)));
+    return items.filter((item) => (!p || (item.number || "").replace(/[\s-]+/g, "").toLocaleUpperCase().startsWith(p)) && (!maker || item.maker === maker) && (!q || `${item.number || ""} ${item.title} ${(item.actors || []).join(" ")}`.toLocaleLowerCase().includes(q)));
   }, [items, prefix, maker, query]);
   return <>
     <header className="page-header catalog-page-header work-index-header"><div><div className="catalog-kicker">AVDA · 作品资料聚合</div><h1><AppIcon className="page-title-icon" name="film" size={27} />作品索引</h1><p>汇总可分页读取的来源，按番号前缀或厂商筛选，并查看本地馆藏状态。</p></div><div className="catalog-page-count"><strong>{loading ? "—" : filtered.length}</strong><span>部作品</span></div></header>
@@ -197,7 +197,7 @@ export function WorkIndexPage({ onOpenWork }: { onOpenWork: (context: WorkContex
     {!loading && !error && items.length > 0 && <section className="work-index">
       <div className="work-index-filters"><label className="field">番号前缀<Input value={prefix} onChange={(event) => setPrefix(event.target.value)} placeholder="例如 ABP、FC2-PPV" /></label><label className="field">厂商<select value={maker} onChange={(event) => setMaker(event.target.value)}><option value="">所有厂商</option>{makers.map((value) => <option key={value} value={value}>{value}</option>)}</select></label><label className="field work-index-query">作品或演员<Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索当前索引" /></label><button type="button" className="catalog-reset" onClick={() => { setPrefix(""); setMaker(""); setQuery(""); }} disabled={!prefix && !maker && !query}>清除筛选</button></div>
       <div className="work-index-summary"><span>筛选结果</span><strong>{filtered.length}</strong><span>部 / {items.length} 部已索引</span></div>
-      {filtered.length ? <div className="work-index-list">{filtered.map((item) => <button type="button" key={item.id} className="work-index-row" onClick={() => openItem(item, onOpenWork)}><CatalogCover item={item} compact /><span className="work-index-number">{item.number || "番号未识别"}</span><span className="work-index-title">{item.title}</span><span className="work-index-maker">{item.maker || "—"}</span><span className="work-index-actors">{item.actors.join("、") || "—"}</span><span className={`work-index-local${item.is_local ? " is-present" : ""}`}>{localStatus(item)}</span><span className="work-index-open" aria-hidden="true">↗</span></button>)}</div> : <p className="catalog-state">没有符合条件的作品。</p>}
+      {filtered.length ? <div className="work-index-list">{filtered.map((item) => <button type="button" key={item.id} className="work-index-row" onClick={() => openItem(item, onOpenWork)}><CatalogCover item={item} compact /><span className="work-index-number">{item.number || "番号未识别"}</span><span className="work-index-title">{item.title}</span><span className="work-index-maker">{item.maker || "—"}</span><span className="work-index-actors">{(item.actors || []).join("、") || "—"}</span><span className={`work-index-local${item.is_local ? " is-present" : ""}`}>{localStatus(item)}</span><span className="work-index-open" aria-hidden="true">↗</span></button>)}</div> : <p className="catalog-state">没有符合条件的作品。</p>}
     </section>}
   </>;
 }

@@ -1334,11 +1334,13 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [lastUpdate, setLastUpdate] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
+  const [globalConfigKey, setGlobalConfigKey] = useState(0);
   const [routeRetry, setRouteRetry] = useState(0);
   const [streamLive, setStreamLive] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const refreshRef = useRef<() => void>(() => {});
   const timerRefreshRef = useRef<() => void>(() => {});
+  const workbenchActiveRef = useRef(false);
   const mobileSidebarRef = useRef<HTMLElement>(null);
   const mobileNavToggleRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -1421,26 +1423,50 @@ function App() {
       history.scrollRestoration = previousScrollRestoration;
     };
   }, []);
+  // Load global shell metadata (capabilities & Notion sidebar visibility) once per session
+  // or on explicit manual refresh / config change — never on route switch or background ticks.
+  useEffect(() => {
+    if (!authChecked || authRequired) return;
+    const controller = new AbortController();
+    let active = true;
+    void Promise.all([
+      request<Capabilities>("/capabilities", { signal: controller.signal }).catch(() => null),
+      request<IntegrationConfig>("/integrations/config", { signal: controller.signal }).catch(() => null),
+    ]).then(([capabilityData, integrationData]) => {
+      if (!active) return;
+      if (capabilityData) setCapabilities(capabilityData);
+      if (integrationData) {
+        setNotionConfigured(!!integrationData.notion.token_set && !!integrationData.notion.data_source_id);
+      }
+    });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [authChecked, authRequired, authVersion, globalConfigKey]);
   useEffect(() => {
     if (!authChecked || authRequired) return;
     const controller = new AbortController();
     let active = true;
     let inFlight = false;
     let pendingRefresh = false;
-    let bootstrapped = false;
     const isHome = routePath === "/home";
     const isActivity = routePath === "/activity";
     const isSettings = routePath === "/settings" || routePath.startsWith("/settings/");
+    const needsRouteData = isHome || isActivity || isSettings;
 
-    const refresh = async (fromTimer = false) => {
+    const refresh = async () => {
       if (!active) return;
+      if (!needsRouteData) {
+        setLoading(false);
+        return;
+      }
       if (inFlight) {
         pendingRefresh = true;
         return;
       }
       inFlight = true;
       try {
-        const shouldFetchGlobals = !bootstrapped || !fromTimer;
         const operationPromise = isActivity
           ? request<{ items: Operation[]; total: number }>("/operations?limit=50", { signal: controller.signal })
           : Promise.resolve(null);
@@ -1450,26 +1476,17 @@ function App() {
         const javdbPromise = isSettings
           ? request<JavDBSessionStatus>("/integrations/javdb", { signal: controller.signal })
           : Promise.resolve(null);
-        const capabilityPromise = shouldFetchGlobals
-          ? request<Capabilities>("/capabilities", { signal: controller.signal })
-          : Promise.resolve(null);
         const workbenchPromise: Promise<{ data: WorkbenchSnapshot; error?: never } | { data?: never; error: unknown } | null> = isHome
           ? request<WorkbenchSnapshot>("/workbench", { signal: controller.signal }).then((data) => ({ data }), (error: unknown) => ({ error }))
           : Promise.resolve(null);
-        const notionConfigPromise: Promise<{ data: IntegrationConfig; error?: never } | { data?: never; error: unknown } | null> = shouldFetchGlobals
-          ? request<IntegrationConfig>("/integrations/config", { signal: controller.signal }).then((data) => ({ data }), (error: unknown) => ({ error }))
-          : Promise.resolve(null);
 
-        const [operationData, settingData, capabilityData, javdbData, workbenchResult, notionConfigResult] = await Promise.all([
+        const [operationData, settingData, javdbData, workbenchResult] = await Promise.all([
           operationPromise,
           settingPromise,
-          capabilityPromise,
           javdbPromise,
           workbenchPromise,
-          notionConfigPromise,
         ]);
         if (!active) return;
-        bootstrapped = true;
         setAuthRequired(false);
         if (operationData) {
           setOperations(operationData.items || []);
@@ -1478,18 +1495,14 @@ function App() {
           if (workbenchResult.data) {
             setWorkbench(workbenchResult.data);
             setWorkbenchError("");
+            const counts = workbenchResult.data.operation_counts || {};
+            workbenchActiveRef.current = (counts.running || 0) > 0 || (counts.pending || 0) > 0;
           } else if (!controller.signal.aborted) {
             setWorkbenchError(workbenchResult.error instanceof Error ? workbenchResult.error.message : "读取工作台失败，请重试。");
           }
         }
-        if (capabilityData) {
-          setCapabilities(capabilityData);
-        }
         if (javdbData) {
           setJavdbSession(javdbData);
-        }
-        if (notionConfigResult?.data) {
-          setNotionConfigured(!!notionConfigResult.data.notion.token_set && !!notionConfigResult.data.notion.data_source_id);
         }
         if (settingData) {
           const normalizedSettingData = normalizeSettings(settingData);
@@ -1527,9 +1540,9 @@ function App() {
         }
       }
     };
-    setLoading(true);
-    refreshRef.current = () => void refresh(false);
-    timerRefreshRef.current = () => void refresh(true);
+    setLoading(needsRouteData);
+    refreshRef.current = () => void refresh();
+    timerRefreshRef.current = () => void refresh();
     return () => {
       active = false;
       refreshRef.current = () => {};
@@ -1545,20 +1558,38 @@ function App() {
     const isHome = routePath === "/home";
     const isActivity = routePath === "/activity";
     if (!isHome && !isActivity) return;
-    const interval = window.setInterval(() => timerRefreshRef.current(), isActivity ? 30000 : 15000);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "hidden") return;
+      timerRefreshRef.current();
+    }, isActivity ? 30000 : 15000);
     return () => window.clearInterval(interval);
   }, [routePath, authChecked, authRequired, streamLive]);
+  // Only subscribe to /api/v1/events on routes that display live task/workbench state,
+  // and throttle ticks so idle pages don't hammer the server every 2 seconds.
   useEffect(() => {
-    if (!authChecked || authRequired || authToken()) return;
+    const isHome = routePath === "/home";
+    const isActivity = routePath === "/activity";
+    const isWorkbench = routePath === "/workbench";
+    if (!authChecked || authRequired || authToken() || (!isHome && !isActivity && !isWorkbench)) {
+      setStreamLive(false);
+      return;
+    }
     const stream = new EventSource(`${import.meta.env.BASE_URL}api/v1/events`);
-    let refreshTimer: number | undefined;
+    let lastTriggeredAt = Date.now();
     const invalidate = () => {
       setStreamLive(true);
-      if (refreshTimer === undefined)
-        refreshTimer = window.setTimeout(() => {
-          setRefreshKey((key) => key + 1);
-          refreshTimer = undefined;
-        }, 250);
+      if (document.visibilityState === "hidden") return;
+      const now = Date.now();
+      const minIntervalMs = isHome
+        ? (workbenchActiveRef.current ? 4000 : 15000)
+        : isActivity ? 15000 : 8000;
+      if (now - lastTriggeredAt < minIntervalMs) return;
+      lastTriggeredAt = now;
+      if (isWorkbench) {
+        setRefreshKey((key) => key + 1);
+      } else {
+        timerRefreshRef.current();
+      }
     };
     stream.onopen = () => setStreamLive(true);
     stream.onmessage = invalidate;
@@ -1568,9 +1599,9 @@ function App() {
     stream.onerror = () => setStreamLive(false);
     return () => {
       stream.close();
-      window.clearTimeout(refreshTimer);
+      setStreamLive(false);
     };
-  }, [authVersion, authChecked, authRequired]);
+  }, [routePath, authVersion, authChecked, authRequired]);
   const handleLogout = async () => {
     try { await logoutSession(); } catch { /* ignore */ }
     sessionStorage.removeItem("avda_token");
@@ -1757,7 +1788,7 @@ function App() {
               <span className={`connection-dot${error ? " offline" : ""}`} />
               {error ? "连接异常" : streamLive ? "实时更新" : "自动刷新"}
             </span>
-            <Button type="button" className="text-button" onClick={() => setRefreshKey((key) => key + 1)} disabled={loading}>刷新</Button>
+            <Button type="button" className="text-button" onClick={() => { setRefreshKey((key) => key + 1); setGlobalConfigKey((key) => key + 1); }} disabled={loading}>刷新</Button>
           </div>
           <span className="sidebar-last-read">最近读取 {date(lastUpdate)}</span>
         </div>
