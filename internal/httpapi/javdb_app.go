@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/base64"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 
@@ -76,7 +77,15 @@ func (s *server) javdbAppLogin(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, javdb.ErrVaultPersistence):
 			fail(w, http.StatusInternalServerError, "javdb_persistence_failed", "JavDB App Token 未能安全保存；原有会话保持不变。")
 		default:
-			fail(w, http.StatusUnauthorized, "javdb_app_login_failed", "JavDB App 登录失败，请检查账号、密码或验证码。")
+			log.Printf("javdb app login failed (status=%s): %v", result.Status, err)
+			switch result.Status {
+			case javdb.StatusNetworkError, javdb.StatusTimeout, javdb.StatusUnavailable, javdb.StatusChallenge:
+				fail(w, http.StatusBadGateway, "javdb_app_upstream_failed", "无法连接 JavDB App API，请检查网络或代理设置后重试。")
+			case javdb.StatusRateLimited:
+				fail(w, http.StatusTooManyRequests, "javdb_app_rate_limited", "JavDB 请求过于频繁，请稍后重试。")
+			default:
+				fail(w, http.StatusBadRequest, "javdb_app_login_failed", "JavDB App 登录失败，请检查账号、密码或验证码。")
+			}
 		}
 		return
 	}

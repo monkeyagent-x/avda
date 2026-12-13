@@ -577,6 +577,7 @@ export default function WorkItemWorkbenchPage({ context: routeContext, loading, 
   const loadOperationDetailRef = useRef(onLoadOperationDetail);
   loadOperationDetailRef.current = onLoadOperationDetail;
   const [itemsLoading, setItemsLoading] = useState(false);
+  const loadedOperationsKeyRef = useRef("");
   const [error, setError] = useState("");
   const [metadataResult, setMetadataResult] = useState<MetadataResultView | null>(null);
   const [metadataLoading, setMetadataLoading] = useState(false);
@@ -674,13 +675,17 @@ export default function WorkItemWorkbenchPage({ context: routeContext, loading, 
 
   useEffect(() => {
     if (!context.operationId && !context.workId) {
+      loadedOperationsKeyRef.current = "";
       setOperations([]);
       setError("");
       return;
     }
+    const operationsKey = `${context.workId || ""}:${context.operationId || ""}`;
     const controller = new AbortController();
     let active = true;
-    setItemsLoading(true);
+    if (loadedOperationsKeyRef.current !== operationsKey) {
+      setItemsLoading(true);
+    }
     setError("");
     const byWorkContext = context.workId
       ? request<{ items: Operation[] }>(`/work-contexts/${encodeURIComponent(context.workId)}/operations`, { signal: controller.signal }).then((result) => result.items || []).catch(() => [] as Operation[])
@@ -690,6 +695,7 @@ export default function WorkItemWorkbenchPage({ context: routeContext, loading, 
       : Promise.resolve(null);
     void Promise.all([byWorkContext, byOperation]).then(([linked, selected]) => {
       if (!active) return;
+      loadedOperationsKeyRef.current = operationsKey;
       const combined = new Map(linked.map((item) => [item.id, item]));
       if (selected && !selected.workflow_candidate_id && (context.workId ? selected.work_context_id === context.workId : !selected.work_context_id)) {
         combined.set(selected.id, selected);
@@ -742,7 +748,7 @@ export default function WorkItemWorkbenchPage({ context: routeContext, loading, 
       if (active && !controller.signal.aborted) setMetadataError(loadError instanceof Error ? loadError.message : "无法读取元数据结果。");
     }).finally(() => { if (active) setMetadataLoading(false); });
     return () => { active = false; controller.abort(); };
-  }, [latestMetadataOperation?.id, refreshToken]);
+  }, [latestMetadataOperation?.id]);
 
   useEffect(() => {
     if (!context.workflowId || !context.runId || !context.candidateId) {

@@ -78,4 +78,24 @@ func TestJavDBAppTokenEndpointsAndClear(t *testing.T) {
 	if _, loadErr := st.LoadIntegrationCredential("javdb_app_token"); loadErr == nil {
 		t.Fatal("expected javdb_app_token deleted after clear")
 	}
+
+	// 4. Failed App login must NOT return HTTP 401 (which triggers AVDA Web UI logout).
+	badBody, _ := json.Marshal(map[string]string{
+		"username":       "tester",
+		"password":       "wrong-pass",
+		"captcha_key":    "cap-1",
+		"captcha_answer": "wrong",
+		"host":           upstream.URL,
+	})
+	badReq := httptest.NewRequest(http.MethodPost, "/api/v1/integrations/javdb/app/login", bytes.NewReader(badBody))
+	badReq.Host = "127.0.0.1"
+	badReq.RemoteAddr = "127.0.0.1:12345"
+	badRec := httptest.NewRecorder()
+	h.ServeHTTP(badRec, badReq)
+	if badRec.Code == http.StatusUnauthorized {
+		t.Fatalf("failed JavDB app login must not return 401 (body=%s)", badRec.Body.String())
+	}
+	if badRec.Code != http.StatusBadRequest && badRec.Code != http.StatusBadGateway {
+		t.Fatalf("unexpected failed JavDB app login status=%d body=%s", badRec.Code, badRec.Body.String())
+	}
 }

@@ -82,13 +82,11 @@ function safeSearchURL(value?: string, source?: SearchSource) {
   return "";
 }
 
-function safeThumbnailURL(value?: string, source?: SearchSource) {
+function safeThumbnailURL(value?: string) {
   if (!value) return "";
   try {
     const url = new URL(value);
-    const host = url.hostname.toLowerCase();
-    const metatubeImageDomains = ["jav321.com", "javdb.com", "javbus.com", "dmm.co.jp", "dmm.com", "mgstage.com", "heyzo.com", "tokyo-hot.com"];
-    if (url.protocol === "https:" && !url.username && !url.password && (!url.port || url.port === "443") && (host === "jdbstatic.com" || host.endsWith(".jdbstatic.com") || host === "javdb.com" || host.endsWith(".javdb.com") || source === "r18dev" && (host === "pics.dmm.co.jp" || host.endsWith(".pics.dmm.co.jp")) || source === "metatube" && (metatubeImageDomains.some((domain) => host === domain || host.endsWith(`.${domain}`)) || host === "pics.dmm.co.jp" || host.endsWith(".pics.dmm.co.jp")))) return url.href;
+    if (url.protocol === "https:" && !url.username && !url.password && (!url.port || url.port === "443")) return url.href;
   } catch {
     return "";
   }
@@ -113,7 +111,12 @@ function identityMatch(item: UnifiedSearchSourceResult["items"][number], identit
 const sourceOrder: SearchSource[] = ["local", "jellyfin", "notion", "javdb", "metatube", "r18dev"];
 
 function orderedSources(sources: UnifiedSearchSourceResult[]) {
-  return [...sources].sort((a, b) => sourceOrder.indexOf(a.source) - sourceOrder.indexOf(b.source));
+  return [...sources].sort((a, b) => {
+    const aHasResults = a.status === "ok" && a.items.length > 0 ? 0 : 1;
+    const bHasResults = b.status === "ok" && b.items.length > 0 ? 0 : 1;
+    if (aHasResults !== bHasResults) return aHasResults - bHasResults;
+    return sourceOrder.indexOf(a.source) - sourceOrder.indexOf(b.source);
+  });
 }
 
 function descriptiveMatch(response: UnifiedSearchResponse, identity: string) {
@@ -140,7 +143,7 @@ function SearchResultCard({
   onOpenWork: (context: WorkContext) => void;
 }) {
   const url = safeSearchURL(item.url, source);
-  const thumbnail = source === "jellyfin" ? "jellyfin" : safeThumbnailURL(item.thumbnail, source);
+  const thumbnail = source === "jellyfin" ? "jellyfin" : safeThumbnailURL(item.thumbnail);
   const match = identityMatch(item, identity);
   const exact = match === "exact";
   const actors = (item.actors || []).map((name) => name.trim()).filter(Boolean);
@@ -150,7 +153,7 @@ function SearchResultCard({
   const workContext: WorkContext = {
     identity: item.number || identity || undefined,
     title: item.title || suggestedTitle || undefined,
-    coverUrl: source !== "jellyfin" ? safeThumbnailURL(item.thumbnail, source) || undefined : undefined,
+    coverUrl: source !== "jellyfin" ? safeThumbnailURL(item.thumbnail) || undefined : undefined,
     releaseDate: item.date,
     sourceURL: safeSearchURL(item.url, source) || undefined,
     root: source === "local" ? (item.root_key as MediaRoot | undefined) || (item.root_label === "媒体库" ? "library" : "import") : undefined,
@@ -163,7 +166,7 @@ function SearchResultCard({
     number: item.number || identity || undefined,
     title: item.title || suggestedTitle || item.number || identity || "未命名作品",
     date: item.date,
-    cover_url: source !== "jellyfin" ? safeThumbnailURL(item.thumbnail, source) || undefined : undefined,
+    cover_url: source !== "jellyfin" ? safeThumbnailURL(item.thumbnail) || undefined : undefined,
     actors,
     source,
     source_id: item.id,
@@ -317,7 +320,7 @@ function IdentitySummary({ response, identity }: { response: UnifiedSearchRespon
     source.status === "ok" ? source.items.filter((item) => identityMatch(item, identity) === "exact").map((item) => ({ source: source.source, item })) : [],
   );
   const canonical = descriptiveMatch(response, identity)?.item || exactItems[0]?.item;
-  const poster = safeThumbnailURL(exactItems.find((match) => match.source === "javdb")?.item.thumbnail, "javdb");
+  const poster = safeThumbnailURL(exactItems.find((match) => match.source === "javdb")?.item.thumbnail);
   const evidence = sourceResults.map((source) => {
     const matches = source.status === "ok" ? source.items.filter((item) => identityMatch(item, identity) === "exact") : [];
     const related = source.status === "ok" ? source.items.filter((item) => identityMatch(item, identity) === "related") : [];
