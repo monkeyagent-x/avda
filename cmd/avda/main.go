@@ -155,7 +155,6 @@ func readEncryptionKey(path, envName string) ([]byte, error) {
 	return key, nil
 }
 
-
 func main() {
 	if err := run(); err != nil {
 		log.Print(err)
