@@ -34,12 +34,13 @@ type integrationConfigView struct {
 		APIKeySet bool   `json:"api_key_set"`
 	} `json:"jellyfin"`
 	MediaServer struct {
-		Provider           string                  `json:"provider"`
-		AvailableProviders []string                `json:"available_providers"`
-		URL                string                  `json:"url"`
-		UserID             string                  `json:"user_id"`
-		APIKeySet          bool                    `json:"api_key_set"`
-		PathMapping        mediaserver.PathMapping `json:"path_mapping"`
+		Provider           string                    `json:"provider"`
+		AvailableProviders []string                  `json:"available_providers"`
+		URL                string                    `json:"url"`
+		UserID             string                    `json:"user_id"`
+		APIKeySet          bool                      `json:"api_key_set"`
+		PathMapping        mediaserver.PathMapping   `json:"path_mapping"`
+		LibraryFilter      mediaserver.LibraryFilter `json:"library_filter,omitempty"`
 	} `json:"media_server"`
 	MediaServers []mediaServerInstanceView `json:"media_servers"`
 	MetaTube     struct {
@@ -53,24 +54,26 @@ type integrationConfigView struct {
 }
 
 type mediaServerInstanceView struct {
-	ID          string                  `json:"id"`
-	Name        string                  `json:"name"`
-	Enabled     bool                    `json:"enabled"`
-	Provider    string                  `json:"provider"`
-	URL         string                  `json:"url"`
-	UserID      string                  `json:"user_id"`
-	APIKeySet   bool                    `json:"api_key_set"`
-	PathMapping mediaserver.PathMapping `json:"path_mapping"`
+	ID            string                    `json:"id"`
+	Name          string                    `json:"name"`
+	Enabled       bool                      `json:"enabled"`
+	Provider      string                    `json:"provider"`
+	URL           string                    `json:"url"`
+	UserID        string                    `json:"user_id"`
+	APIKeySet     bool                      `json:"api_key_set"`
+	PathMapping   mediaserver.PathMapping   `json:"path_mapping"`
+	LibraryFilter mediaserver.LibraryFilter `json:"library_filter,omitempty"`
 }
 
 type mediaServerConfigInput struct {
-	Provider    string                   `json:"provider"`
-	URL         string                   `json:"url"`
-	APIKey      string                   `json:"api_key"`
-	APIKeySet   bool                     `json:"api_key_set"`
-	ClearAPIKey bool                     `json:"clear_api_key"`
-	UserID      string                   `json:"user_id"`
-	PathMapping *mediaserver.PathMapping `json:"path_mapping"`
+	Provider      string                     `json:"provider"`
+	URL           string                     `json:"url"`
+	APIKey        string                     `json:"api_key"`
+	APIKeySet     bool                       `json:"api_key_set"`
+	ClearAPIKey   bool                       `json:"clear_api_key"`
+	UserID        string                     `json:"user_id"`
+	PathMapping   *mediaserver.PathMapping   `json:"path_mapping"`
+	LibraryFilter *mediaserver.LibraryFilter `json:"library_filter"`
 }
 
 type mediaServerInstanceInput struct {
@@ -89,6 +92,9 @@ func (input mediaServerConfigInput) apply(config integrationconfig.MediaServerCo
 	config.UserID = strings.TrimSpace(input.UserID)
 	if input.PathMapping != nil {
 		config.PathMapping = *input.PathMapping
+	}
+	if input.LibraryFilter != nil {
+		config.LibraryFilter = input.LibraryFilter.Normalize()
 	}
 	if input.ClearAPIKey {
 		config.APIKey = ""
@@ -205,6 +211,10 @@ func (s *server) integrationConfig(w http.ResponseWriter, r *http.Request) {
 	for _, instance := range c.MediaServers {
 		if !instance.PathMapping.Valid() {
 			fail(w, http.StatusBadRequest, "invalid_media_server_path_mapping", "请同时填写两个绝对目录；使用相同挂载路径时可留空。")
+			return
+		}
+		if !instance.LibraryFilter.Valid() {
+			fail(w, http.StatusBadRequest, "invalid_media_server_library_filter", "媒体库过滤规则无效，请检查过滤模式和媒体库 ID。")
 			return
 		}
 	}
@@ -324,7 +334,7 @@ func updateMediaServers(w http.ResponseWriter, existing []integrationconfig.Medi
 }
 
 func updateLegacyMediaServer(c *integrationconfig.Config, config integrationconfig.MediaServerConfig) {
-	if c.MediaServer == config {
+	if c.MediaServer.Equal(config) {
 		return
 	}
 	c.MediaServers = slices.Clone(c.MediaServers)
@@ -398,7 +408,9 @@ func (s *server) applyIntegrationConfig(previous, current integrationconfig.Conf
 			return applyFailed("Notion runtime does not support configuration updates")
 		}
 	}
-	mediaServersChanged := !slices.Equal(previous.MediaServers, current.MediaServers) || previous.MediaServer != current.MediaServer
+	mediaServersChanged := !slices.EqualFunc(previous.MediaServers, current.MediaServers, func(a, b integrationconfig.MediaServerInstance) bool {
+		return a.Equal(b)
+	}) || !previous.MediaServer.Equal(current.MediaServer)
 	if mediaServersChanged {
 		mediaAdapter := s.opts.MediaServer
 		if mediaAdapter == nil {
@@ -479,17 +491,19 @@ func (s *server) integrationConfigView() integrationConfigView {
 	view.Jellyfin.URL, view.Jellyfin.UserID, view.Jellyfin.APIKeySet = c.Jellyfin.URL, c.Jellyfin.UserID, c.Jellyfin.APIKey != ""
 	view.MediaServer.Provider, view.MediaServer.URL, view.MediaServer.UserID, view.MediaServer.APIKeySet = c.MediaServer.Provider, c.MediaServer.URL, c.MediaServer.UserID, c.MediaServer.APIKey != ""
 	view.MediaServer.PathMapping = c.MediaServer.PathMapping
+	view.MediaServer.LibraryFilter = c.MediaServer.LibraryFilter
 	view.MediaServers = make([]mediaServerInstanceView, 0, len(c.MediaServers))
 	for _, inst := range c.MediaServers {
 		view.MediaServers = append(view.MediaServers, mediaServerInstanceView{
-			ID:          inst.ID,
-			Name:        inst.Name,
-			Enabled:     inst.Enabled,
-			Provider:    inst.Provider,
-			URL:         inst.URL,
-			UserID:      inst.UserID,
-			APIKeySet:   inst.APIKey != "",
-			PathMapping: inst.PathMapping,
+			ID:            inst.ID,
+			Name:          inst.Name,
+			Enabled:       inst.Enabled,
+			Provider:      inst.Provider,
+			URL:           inst.URL,
+			UserID:        inst.UserID,
+			APIKeySet:     inst.APIKey != "",
+			PathMapping:   inst.PathMapping,
+			LibraryFilter: inst.LibraryFilter,
 		})
 	}
 	if providers, ok := s.mediaServer().(interface{ Providers() []string }); ok {
@@ -537,4 +551,81 @@ func (s *server) integrationUpstreams(w http.ResponseWriter, r *http.Request) {
 		"r18dev":   {Items: []string{"r18.dev"}},
 	}
 	write(w, http.StatusOK, out)
+}
+
+// mediaServerInstanceLibraries queries a media server instance directly (bypassing
+// any configured LibraryFilter) so the settings UI can display all remote libraries
+// for include/exclude selection.
+func (s *server) mediaServerInstanceLibraries(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID       string `json:"id"`
+		Provider string `json:"provider"`
+		URL      string `json:"url"`
+		UserID   string `json:"user_id"`
+		APIKey   string `json:"api_key"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	id := strings.TrimSpace(req.ID)
+	provider := strings.ToLower(strings.TrimSpace(req.Provider))
+	serverURL := strings.TrimSpace(req.URL)
+	userID := strings.TrimSpace(req.UserID)
+	apiKey := strings.TrimSpace(req.APIKey)
+
+	if id != "" {
+		s.integrationConfigMu.RLock()
+		c := integrationconfig.Normalize(s.opts.IntegrationConfig)
+		s.integrationConfigMu.RUnlock()
+		for _, inst := range c.MediaServers {
+			if inst.ID == id {
+				if provider == "" {
+					provider = inst.Provider
+				}
+				if serverURL == "" {
+					serverURL = inst.URL
+				}
+				if userID == "" {
+					userID = inst.UserID
+				}
+				if apiKey == "" && provider == inst.Provider {
+					apiKey = inst.APIKey
+				}
+				break
+			}
+		}
+	}
+	if provider == "" {
+		provider = integrationconfig.ProviderJellyfin
+	}
+	if serverURL == "" || apiKey == "" {
+		fail(w, http.StatusBadRequest, "media_server_not_configured", "请先填写服务地址和 API Key（或使用已保存的实例）再读取媒体库列表。")
+		return
+	}
+	var adapter mediaserver.Adapter
+	var err error
+	switch provider {
+	case integrationconfig.ProviderJellyfin:
+		adapter, err = jellyfin.New(jellyfin.Config{URL: serverURL, APIKey: apiKey, UserID: userID})
+	case integrationconfig.ProviderEmby:
+		adapter, err = emby.New(emby.Config{URL: serverURL, APIKey: apiKey, UserID: userID})
+	default:
+		fail(w, http.StatusBadRequest, "unsupported_media_server_provider", "不支持的媒体服务器类型。")
+		return
+	}
+	if err != nil {
+		fail(w, http.StatusBadRequest, "invalid_media_server_config", "媒体服务器地址、API Key 或用户 ID 格式无效。")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	libraries, err := adapter.Libraries(ctx)
+	if err != nil {
+		fail(w, http.StatusBadGateway, "media_server_libraries_failed", "无法读取媒体服务器库列表："+safeIntegrationError(err))
+		return
+	}
+	if libraries == nil {
+		libraries = []mediaserver.Library{}
+	}
+	write(w, http.StatusOK, map[string]any{"items": libraries})
 }

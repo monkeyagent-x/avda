@@ -489,6 +489,11 @@ export interface NFOPreviewResponse {
   };
 }
 export interface STRMReferenceResponse { content: string; valid: boolean; target?: string; warning?: string }
+export type MediaServerLibraryFilterMode = "" | "include" | "exclude";
+export interface MediaServerLibraryFilter {
+  mode?: MediaServerLibraryFilterMode;
+  library_ids?: string[];
+}
 export interface MediaServerInstance {
   id: string;
   name: string;
@@ -498,6 +503,7 @@ export interface MediaServerInstance {
   user_id: string;
   api_key_set: boolean;
   path_mapping?: { local_prefix: string; media_server_prefix: string };
+  library_filter?: MediaServerLibraryFilter;
 }
 export interface IntegrationConfig {
   can_save: boolean;
@@ -506,6 +512,7 @@ export interface IntegrationConfig {
   media_server?: {
     provider: string; available_providers?: string[]; url: string; user_id: string; api_key_set: boolean;
     path_mapping?: { local_prefix: string; media_server_prefix: string };
+    library_filter?: MediaServerLibraryFilter;
   };
   media_servers?: MediaServerInstance[];
   metatube: { url: string; token_set: boolean };

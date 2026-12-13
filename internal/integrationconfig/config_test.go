@@ -86,6 +86,10 @@ func TestMediaServersMigrationAndRoundTrip(t *testing.T) {
 					MediaServerPrefix: "/remote/path",
 					LocalPrefix:       "/local/path",
 				},
+				LibraryFilter: mediaserver.LibraryFilter{
+					Mode:       mediaserver.LibraryFilterInclude,
+					LibraryIDs: []string{"lib-adult-1", "lib-adult-2"},
+				},
 			},
 		},
 		{
@@ -97,6 +101,10 @@ func TestMediaServersMigrationAndRoundTrip(t *testing.T) {
 				URL:      "http://127.0.0.1:8097",
 				APIKey:   "secret-emby-key",
 				UserID:   "emby-user",
+				LibraryFilter: mediaserver.LibraryFilter{
+					Mode:       mediaserver.LibraryFilterExclude,
+					LibraryIDs: []string{"lib-anime"},
+				},
 			},
 		},
 	}
@@ -122,7 +130,9 @@ func TestMediaServersMigrationAndRoundTrip(t *testing.T) {
 	if len(decrypted.MediaServers) != 2 {
 		t.Fatalf("expected 2 decrypted media servers, got %d", len(decrypted.MediaServers))
 	}
-	if !slices.Equal(multi.MediaServers, decrypted.MediaServers) {
+	if !slices.EqualFunc(multi.MediaServers, decrypted.MediaServers, func(a, b MediaServerInstance) bool {
+		return a.Equal(b)
+	}) {
 		t.Fatalf("decrypted instances do not match: expected %+v, got %+v", multi.MediaServers, decrypted.MediaServers)
 	}
 

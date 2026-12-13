@@ -3,13 +3,17 @@ import {
   request,
   type ExternalIntegrationCheck,
   type IntegrationConfig,
+  type JellyfinLibrary,
   type MediaServerInstance,
+  type MediaServerLibraryFilter,
+  type MediaServerLibraryFilterMode,
 } from "./api";
 import { AppIcon } from "./AppIcon";
 import { Button, Checkbox, Input, Radio, RadioGroup, Select } from "./ui";
 
 const providerLabels: Record<string, string> = { jellyfin: "Jellyfin", emby: "Emby" };
 const emptyMapping = { local_prefix: "", media_server_prefix: "" };
+const emptyLibraryFilter: MediaServerLibraryFilter = { mode: "", library_ids: [] };
 const checkStatusLabels: Record<string, string> = {
   connected: "已连接",
   not_configured: "未配置",
@@ -47,6 +51,34 @@ function validatePathMapping(localPrefix: string, serverPrefix: string) {
   return { valid: true, error: "" };
 }
 
+function normalizeLibraryFilter(filter?: MediaServerLibraryFilter): MediaServerLibraryFilter {
+  const mode = (filter?.mode || "") as MediaServerLibraryFilterMode;
+  if (mode !== "include" && mode !== "exclude") {
+    return emptyLibraryFilter;
+  }
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const raw of filter?.library_ids || []) {
+    const id = raw.trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+  }
+  return { mode, library_ids: ids };
+}
+
+function libraryFilterSummary(filter?: MediaServerLibraryFilter): string {
+  const normalized = normalizeLibraryFilter(filter);
+  const count = normalized.library_ids?.length || 0;
+  if (normalized.mode === "include") {
+    return count > 0 ? `仅管理 ${count} 个媒体库` : "仅管理选中库（尚未选择）";
+  }
+  if (normalized.mode === "exclude" && count > 0) {
+    return `已排除 ${count} 个媒体库`;
+  }
+  return "全部媒体库";
+}
+
 export function MediaServerSettingsPanel({
   config,
   libraryRoot,
@@ -61,6 +93,11 @@ export function MediaServerSettingsPanel({
   const [saving, setSaving] = useState(false);
   const [checking, setChecking] = useState(false);
   const [checkResults, setCheckResults] = useState<Record<string, { status: string; error?: string }>>({});
+  const [remoteLibraries, setRemoteLibraries] = useState<JellyfinLibrary[]>([]);
+  const [librariesLoaded, setLibrariesLoaded] = useState(false);
+  const [loadingLibraries, setLoadingLibraries] = useState(false);
+  const [librariesError, setLibrariesError] = useState("");
+  const [manualLibraryID, setManualLibraryID] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const instances = config.media_servers ?? [];
@@ -70,6 +107,8 @@ export function MediaServerSettingsPanel({
   const savedInstance = instances.find((instance) => instance.id === draft?.id);
   const storedKey = savedInstance?.provider === draft?.provider && savedInstance?.api_key_set;
   const mapping = draft?.path_mapping ?? emptyMapping;
+  const libraryFilter = normalizeLibraryFilter(draft?.library_filter);
+  const selectedLibraryIDs = libraryFilter.library_ids || [];
   const cleanLibraryRoot = normalizePrefix(libraryRoot || "");
 
   const pathCheck = mappingEnabled
@@ -87,13 +126,85 @@ export function MediaServerSettingsPanel({
     : previewLocal;
 
   const providerDisplay = draft ? (providerLabels[draft.provider] || draft.provider) : "媒体服务器";
+  const remoteLibraryIDSet = new Set(remoteLibraries.map((lib) => lib.id));
+  const unmatchedSelectedIDs = selectedLibraryIDs.filter((id) => !remoteLibraryIDSet.has(id));
 
   function openEditor(instance: Draft) {
     setError("");
     setMessage("");
+    setRemoteLibraries([]);
+    setLibrariesLoaded(false);
+    setLibrariesError("");
+    setManualLibraryID("");
     const hasMapping = !!(instance.path_mapping?.local_prefix?.trim() || instance.path_mapping?.media_server_prefix?.trim());
     setMappingEnabled(hasMapping);
-    setDraft(instance);
+    const normalizedFilter = normalizeLibraryFilter(instance.library_filter);
+    const nextDraft: Draft = { ...instance, library_filter: normalizedFilter };
+    setDraft(nextDraft);
+    if (instance.id && instance.url && instance.api_key_set && normalizedFilter.mode) {
+      void fetchRemoteLibraries(nextDraft);
+    }
+  }
+
+  async function fetchRemoteLibraries(target: Draft) {
+    setLoadingLibraries(true);
+    setLibrariesError("");
+    try {
+      const result = await request<{ items: JellyfinLibrary[] }>("/integrations/media-servers/libraries", {
+        method: "POST",
+        body: JSON.stringify({
+          id: target.id || "",
+          provider: target.provider,
+          url: target.url.trim(),
+          user_id: target.user_id.trim(),
+          api_key: (target.api_key || "").trim(),
+        }),
+      });
+      setRemoteLibraries(result.items || []);
+      setLibrariesLoaded(true);
+    } catch (cause) {
+      setLibrariesError(cause instanceof Error ? cause.message : "读取媒体库列表失败。");
+    } finally {
+      setLoadingLibraries(false);
+    }
+  }
+
+  function setFilterMode(mode: MediaServerLibraryFilterMode) {
+    if (!draft) return;
+    const nextFilter: MediaServerLibraryFilter = mode === "include" || mode === "exclude"
+      ? { mode, library_ids: selectedLibraryIDs }
+      : emptyLibraryFilter;
+    const nextDraft = { ...draft, library_filter: nextFilter };
+    setDraft(nextDraft);
+    if ((mode === "include" || mode === "exclude") && !librariesLoaded && !loadingLibraries && draft.url.trim() && (storedKey || (draft.api_key || "").trim())) {
+      void fetchRemoteLibraries(nextDraft);
+    }
+  }
+
+  function toggleLibraryID(id: string, checked: boolean) {
+    if (!draft) return;
+    const nextIDs = checked
+      ? [...selectedLibraryIDs.filter((item) => item !== id), id]
+      : selectedLibraryIDs.filter((item) => item !== id);
+    setDraft({
+      ...draft,
+      library_filter: { mode: libraryFilter.mode, library_ids: nextIDs },
+    });
+  }
+
+  function addManualLibraryID() {
+    if (!draft) return;
+    const parts = manualLibraryID
+      .split(/[\s,，]+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+    if (!parts.length) return;
+    const nextIDs = [...new Set([...selectedLibraryIDs, ...parts])];
+    setDraft({
+      ...draft,
+      library_filter: { mode: libraryFilter.mode, library_ids: nextIDs },
+    });
+    setManualLibraryID("");
   }
 
   async function runConnectionCheck() {
@@ -127,6 +238,7 @@ export function MediaServerSettingsPanel({
       setError(validation.error);
       return;
     }
+    const effectiveFilter = normalizeLibraryFilter(instance.library_filter);
     const { id, name, enabled, provider, url, user_id, api_key, clear_api_key } = instance;
     setSaving(true);
     setMessage("");
@@ -143,11 +255,13 @@ export function MediaServerSettingsPanel({
             url,
             user_id,
             path_mapping: effectiveMapping,
+            library_filter: effectiveFilter,
             api_key,
             clear_api_key,
           }],
         }),
       });
+      window.dispatchEvent(new Event("avda:catalog-invalidate"));
       onSaved(result.config);
       setDraft(null);
       setMessage(`${name.trim()} 的设置已保存。可点击“测试连接”验证可用性。`);
@@ -163,7 +277,7 @@ export function MediaServerSettingsPanel({
       <header className="integration-hub-heading flex-wrap">
         <div>
           <h2 id="media-servers-title">媒体服务器</h2>
-          <p>已启用的实例参与媒体库浏览、搜索和入库刷新。停用后仍保留连接设置和凭据。</p>
+          <p>已启用的实例参与媒体库浏览、演员/作品索引、搜索和入库刷新。停用后仍保留连接设置和凭据。</p>
         </div>
         <div className="flex flex-wrap gap-2">
           {instances.length > 0 && (
@@ -184,6 +298,7 @@ export function MediaServerSettingsPanel({
               user_id: "",
               api_key_set: false,
               path_mapping: emptyMapping,
+              library_filter: emptyLibraryFilter,
             })}
           >
             <AppIcon name="plus" size={16} />添加实例
@@ -204,6 +319,8 @@ export function MediaServerSettingsPanel({
                   <small className="break-words">{providerLabels[instance.provider] || instance.provider}{instance.url && ` · ${instance.url}`}</small>
                   <small>
                     {instance.enabled ? instance.api_key_set ? "已启用" : "已启用 · 缺少 API Key" : "已停用"}
+                    {" · "}
+                    {libraryFilterSummary(instance.library_filter)}
                     {hasMap
                       ? ` · 路径映射：${instance.path_mapping?.local_prefix} → ${instance.path_mapping?.media_server_prefix}`
                       : " · 路径一致（直接通知）"}
@@ -244,6 +361,167 @@ export function MediaServerSettingsPanel({
               <Input value={draft.user_id} placeholder="留空则查询全局媒体库" onChange={(event) => setDraft({ ...draft, user_id: event.target.value })} />
               <small className="muted">在 {providerDisplay} 后台「用户」页面 URL 中的 userId 参数可查到，用于按用户权限读取最近入库。</small>
             </label>
+
+            <div className="rounded-lg border border-[var(--line)] bg-[#faf8f4] p-4 grid gap-3">
+              <div>
+                <h3>媒体库范围</h3>
+                <p className="footnote" id="media-server-library-filter-help">
+                  如果这台 {providerDisplay} 里同时放了普通电影、剧集、动画和成人媒体库，可以只纳入或排除指定媒体库。此设置会同步作用于「演员」、「作品索引」、「媒体库浏览」、「统一搜索」和「最近入库」。
+                </p>
+              </div>
+
+              <RadioGroup
+                value={libraryFilter.mode || "all"}
+                onValueChange={(value) => setFilterMode(value === "include" || value === "exclude" ? value : "")}
+                disabled={locked}
+                aria-label="媒体库范围模式"
+              >
+                <label className="radio-line">
+                  <Radio value="all" />
+                  <span>
+                    全部媒体库（默认）
+                    <small>纳入此 {providerDisplay} 上的所有媒体库。</small>
+                  </span>
+                </label>
+                <label className="radio-line">
+                  <Radio value="include" />
+                  <span>
+                    仅管理选中的媒体库（白名单）
+                    <small>只读取勾选的媒体库，最适合服务器里只有一两个成人库的场景。</small>
+                  </span>
+                </label>
+                <label className="radio-line">
+                  <Radio value="exclude" />
+                  <span>
+                    排除选中的媒体库（黑名单）
+                    <small>读取除勾选项以外的所有媒体库，后续新建的媒体库也会自动纳入。</small>
+                  </span>
+                </label>
+              </RadioGroup>
+
+              {(libraryFilter.mode === "include" || libraryFilter.mode === "exclude") && (
+                <div className="grid gap-3 border-t border-[var(--line)] pt-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-sm font-medium text-[#3b2f35]">
+                      {libraryFilter.mode === "include" ? "选择要纳入 AVDA 的媒体库" : "选择要排除的媒体库"}
+                      {selectedLibraryIDs.length > 0 && <small className="ml-2 muted">已选 {selectedLibraryIDs.length} 个</small>}
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {remoteLibraries.length > 0 && (
+                        <>
+                          <Button
+                            type="button"
+                            className="text-button"
+                            onClick={() => setDraft({
+                              ...draft,
+                              library_filter: { mode: libraryFilter.mode, library_ids: remoteLibraries.map((lib) => lib.id) },
+                            })}
+                          >
+                            全选
+                          </Button>
+                          <Button
+                            type="button"
+                            className="text-button"
+                            onClick={() => setDraft({
+                              ...draft,
+                              library_filter: { mode: libraryFilter.mode, library_ids: [] },
+                            })}
+                          >
+                            清空
+                          </Button>
+                        </>
+                      )}
+                      <Button
+                        type="button"
+                        disabled={loadingLibraries || !draft.url.trim() || (!storedKey && !(draft.api_key || "").trim())}
+                        onClick={() => void fetchRemoteLibraries(draft)}
+                      >
+                        <AppIcon name="refresh" size={15} className={loadingLibraries ? "is-spinning" : undefined} />
+                        {loadingLibraries ? "读取中…" : librariesLoaded ? "重新读取媒体库" : "读取服务器媒体库列表"}
+                      </Button>
+                    </div>
+                  </div>
+
+                  {librariesError && <p className="connection-check-error" role="alert">{librariesError}</p>}
+
+                  {remoteLibraries.length > 0 ? (
+                    <div className="grid gap-2 rounded border border-[#e3dfd6] bg-white p-3 sm:grid-cols-2">
+                      {remoteLibraries.map((lib) => {
+                        const checked = selectedLibraryIDs.includes(lib.id);
+                        return (
+                          <label key={lib.id} className="aria2-toggle cursor-pointer items-start rounded px-2 py-1.5 hover:bg-[#faf8f4]">
+                            <Checkbox
+                              checked={checked}
+                              disabled={locked}
+                              onCheckedChange={(value) => toggleLibraryID(lib.id, value === true)}
+                            />
+                            <span className="grid min-w-0">
+                              <strong className="truncate text-sm font-medium">{lib.name}</strong>
+                              <small className="muted truncate">
+                                {lib.collection_type ? `${lib.collection_type} · ` : ""}ID: {lib.id}
+                              </small>
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  ) : librariesLoaded ? (
+                    <p className="footnote">该服务器未返回任何媒体库。</p>
+                  ) : (
+                    <p className="footnote">
+                      填写服务地址和 API Key 后，点击“读取服务器媒体库列表”即可直接按名称勾选。
+                    </p>
+                  )}
+
+                  {unmatchedSelectedIDs.length > 0 && (
+                    <div className="grid gap-1.5">
+                      <small className="muted">
+                        {librariesLoaded ? "已选但未在当前服务器列表中出现的媒体库 ID：" : "当前已保存的媒体库 ID："}
+                      </small>
+                      <div className="flex flex-wrap gap-1.5">
+                        {unmatchedSelectedIDs.map((id) => (
+                          <span key={id} className="inline-flex items-center gap-1.5 rounded border border-[var(--line)] bg-white px-2 py-0.5 text-xs">
+                            <code>{id}</code>
+                            <button
+                              type="button"
+                              className="text-muted hover:text-black"
+                              aria-label={`移除媒体库 ID ${id}`}
+                              onClick={() => toggleLibraryID(id, false)}
+                            >
+                              ×
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-end gap-2">
+                    <label className="field flex-1 min-w-[200px]">
+                      <small className="muted">手动补充媒体库 ID（服务器暂不可达时可用，逗号或空格分隔）</small>
+                      <Input
+                        value={manualLibraryID}
+                        placeholder="例如：4、12 或 f137a2dd21bbc1b99aa5c0f6bf02a805"
+                        onChange={(event) => setManualLibraryID(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") {
+                            event.preventDefault();
+                            addManualLibraryID();
+                          }
+                        }}
+                      />
+                    </label>
+                    <Button type="button" disabled={!manualLibraryID.trim()} onClick={addManualLibraryID}>添加 ID</Button>
+                  </div>
+
+                  {libraryFilter.mode === "include" && selectedLibraryIDs.length === 0 && (
+                    <p className="footnote" role="status">
+                      提示：白名单模式下若未勾选任何媒体库，此实例将不会向演员与作品索引提供任何内容。
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
 
             <div className="rounded-lg border border-[var(--line)] bg-[#faf8f4] p-4 grid gap-3">
               <div>

@@ -226,6 +226,7 @@ func New(st *store.Store, opts Options) http.Handler {
 	// Provider-neutral routes are the preferred entry point for new clients;
 	// Jellyfin routes above remain aliases for existing frontend versions.
 	mux.HandleFunc("GET /api/v1/integrations/media-server/libraries", s.jellyfinLibraries)
+	mux.HandleFunc("POST /api/v1/integrations/media-servers/libraries", s.mediaServerInstanceLibraries)
 	mux.HandleFunc("GET /api/v1/integrations/media-server/libraries/{id}/items", s.jellyfinLibraryItems)
 	mux.HandleFunc("GET /api/v1/integrations/media-server/items/{id}/image", s.jellyfinItemImage)
 	mux.HandleFunc("GET /api/v1/integrations/media-server/items/{id}/link", s.mediaServerItemLink)

@@ -499,7 +499,56 @@ func (c *MediaBrowserClient) Recent(ctx context.Context, limit int) ([]Item, err
 	return out, nil
 }
 
+func (c *MediaBrowserClient) RecentInLibrary(ctx context.Context, libraryID string, limit int) ([]Item, error) {
+	if !c.Configured() {
+		return nil, c.dialect.ErrNotConfigured
+	}
+	if ctx == nil || !SafeItemID.MatchString(libraryID) {
+		return nil, c.invalidResponse()
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	limit = min(limit, 50)
+	result, err := c.fetchItems(ctx, c.userQuery(url.Values{
+		"ParentId":         {libraryID},
+		"Recursive":        {"true"},
+		"IncludeItemTypes": {"Movie,Series,Episode"},
+		"Fields":           {"DateCreated,ProductionYear"},
+		"SortBy":           {"DateCreated"},
+		"SortOrder":        {"Descending"},
+		"Limit":            {strconv.Itoa(limit)},
+	}), limit, nil)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Item, 0, len(result.Items))
+	for _, item := range result.Items {
+		if c.dialect.UserScopedLatest && !item.valid(2048) {
+			return nil, c.invalidResponse()
+		}
+		entry := item.summary()
+		entry.URL, _ = c.WebItemURL(ctx, item.ID)
+		out = append(out, entry)
+	}
+	return out, nil
+}
+
 func (c *MediaBrowserClient) Search(ctx context.Context, term string, limit int) ([]SearchHit, error) {
+	return c.searchWithParent(ctx, "", term, limit)
+}
+
+func (c *MediaBrowserClient) SearchInLibrary(ctx context.Context, libraryID, term string, limit int) ([]SearchHit, error) {
+	if !c.Configured() {
+		return nil, c.dialect.ErrNotConfigured
+	}
+	if ctx == nil || !SafeItemID.MatchString(libraryID) {
+		return nil, c.invalidResponse()
+	}
+	return c.searchWithParent(ctx, libraryID, term, limit)
+}
+
+func (c *MediaBrowserClient) searchWithParent(ctx context.Context, libraryID, term string, limit int) ([]SearchHit, error) {
 	if !c.Configured() {
 		return nil, c.dialect.ErrNotConfigured
 	}
@@ -517,6 +566,9 @@ func (c *MediaBrowserClient) Search(ctx context.Context, term string, limit int)
 		"Fields":           {mbMetadataFields},
 		"Limit":            {strconv.Itoa(limit)},
 	})
+	if libraryID != "" {
+		searchQuery.Set("ParentId", libraryID)
+	}
 	if c.dialect.LowercaseQueryKeys {
 		searchQuery.Set("StartIndex", "0")
 	}

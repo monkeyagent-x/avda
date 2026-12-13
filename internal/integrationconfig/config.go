@@ -37,15 +37,32 @@ const (
 )
 
 type MediaServerConfig struct {
-	Provider    string                  `json:"provider"`
-	URL         string                  `json:"url"`
-	APIKey      string                  `json:"api_key"`
-	UserID      string                  `json:"user_id"`
-	PathMapping mediaserver.PathMapping `json:"path_mapping"`
+	Provider      string                    `json:"provider"`
+	URL           string                    `json:"url"`
+	APIKey        string                    `json:"api_key"`
+	UserID        string                    `json:"user_id"`
+	PathMapping   mediaserver.PathMapping   `json:"path_mapping"`
+	LibraryFilter mediaserver.LibraryFilter `json:"library_filter,omitempty"`
 }
 
 func (c MediaServerConfig) RuntimeConfig() mediaserver.Config {
-	return mediaserver.Config{Provider: c.Provider, URL: c.URL, APIKey: c.APIKey, UserID: c.UserID, PathMapping: c.PathMapping}
+	return mediaserver.Config{
+		Provider:      c.Provider,
+		URL:           c.URL,
+		APIKey:        c.APIKey,
+		UserID:        c.UserID,
+		PathMapping:   c.PathMapping,
+		LibraryFilter: c.LibraryFilter,
+	}
+}
+
+func (c MediaServerConfig) Equal(other MediaServerConfig) bool {
+	return c.Provider == other.Provider &&
+		c.URL == other.URL &&
+		c.APIKey == other.APIKey &&
+		c.UserID == other.UserID &&
+		c.PathMapping == other.PathMapping &&
+		c.LibraryFilter.Equal(other.LibraryFilter)
 }
 
 type MediaServerInstance struct {
@@ -53,6 +70,13 @@ type MediaServerInstance struct {
 	Name    string `json:"name"`
 	Enabled bool   `json:"enabled"`
 	MediaServerConfig
+}
+
+func (i MediaServerInstance) Equal(other MediaServerInstance) bool {
+	return i.ID == other.ID &&
+		i.Name == other.Name &&
+		i.Enabled == other.Enabled &&
+		i.MediaServerConfig.Equal(other.MediaServerConfig)
 }
 
 type Config struct {
@@ -104,7 +128,7 @@ func Normalize(c Config) Config {
 				c.MediaServer.UserID = c.Jellyfin.UserID
 			}
 		}
-		if c.MediaServer.URL != "" || c.MediaServer.APIKey != "" || c.MediaServer.UserID != "" || c.MediaServer.PathMapping != (mediaserver.PathMapping{}) {
+		if c.MediaServer.URL != "" || c.MediaServer.APIKey != "" || c.MediaServer.UserID != "" || c.MediaServer.PathMapping != (mediaserver.PathMapping{}) || !c.MediaServer.LibraryFilter.Equal(mediaserver.LibraryFilter{}) {
 			c.MediaServers = []MediaServerInstance{{
 				ID:                mediaserver.DefaultInstanceID,
 				Name:              c.MediaServer.Provider,
@@ -117,7 +141,7 @@ func Normalize(c Config) Config {
 		cloned := false
 		for i, instance := range c.MediaServers {
 			normalized := instance.MediaServerConfig.normalized()
-			if normalized != instance.MediaServerConfig {
+			if !normalized.Equal(instance.MediaServerConfig) {
 				if !cloned {
 					c.MediaServers = slices.Clone(c.MediaServers)
 					cloned = true
@@ -141,6 +165,7 @@ func Normalize(c Config) Config {
 func (c MediaServerConfig) normalized() MediaServerConfig {
 	c.Provider = strings.ToLower(strings.TrimSpace(c.Provider))
 	c.PathMapping = c.PathMapping.Normalize()
+	c.LibraryFilter = c.LibraryFilter.Normalize()
 	return c
 }
 
@@ -193,7 +218,7 @@ func Validate(c Config) error {
 }
 
 func (c MediaServerConfig) valid() bool {
-	return validMediaServerProvider.MatchString(c.Provider) && c.PathMapping.Valid() &&
+	return validMediaServerProvider.MatchString(c.Provider) && c.PathMapping.Valid() && c.LibraryFilter.Valid() &&
 		len(c.APIKey) <= 4096 && !strings.ContainsAny(c.APIKey, "\r\n\x00")
 }
 

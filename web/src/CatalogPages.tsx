@@ -5,6 +5,11 @@ import { Button, Input } from "./ui";
 import type { WorkContext } from "./workContext";
 
 let cachedCatalog: MediaCatalog | null = null;
+if (typeof window !== "undefined") {
+  window.addEventListener("avda:catalog-invalidate", () => {
+    cachedCatalog = null;
+  });
+}
 
 function useCatalog() {
   const [catalog, setCatalog] = useState<MediaCatalog | null>(cachedCatalog);
