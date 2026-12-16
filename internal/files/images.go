@@ -191,12 +191,38 @@ func downloadMetadataImage(ctx context.Context, raw string, limit int64, timeout
 	if isPlaceholderImageURL(role, startURL.String()) {
 		return nil, "", "placeholder_image", nil
 	}
+	if timeout <= 0 || timeout > 5*time.Minute {
+		timeout = 15 * time.Second
+	}
+	transport := imageDownloadTransport(timeout)
+	defer transport.CloseIdleConnections()
+	client := &http.Client{
+		Transport: transport,
+		Timeout:   timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 {
+				return errors.New("too many redirects")
+			}
+			if _, why := parseImageURL(req.URL.String()); why != "" {
+				return errors.New("unsafe redirect")
+			}
+			if isPlaceholderImageURL(role, req.URL.String()) {
+				return errors.New("placeholder redirect")
+			}
+			// The transport resolves and pins the address again for every hop.
+			return nil
+		},
+	}
+	return downloadMetadataImageWithClient(ctx, client, startURL, limit, progress, role)
+}
+
+func imageDownloadTransport(timeout time.Duration) *http.Transport {
 	resolver := net.DefaultResolver
-	transport := &http.Transport{
+	return &http.Transport{
 		Proxy:                  nil,
 		DisableCompression:     true,
 		TLSHandshakeTimeout:    5 * time.Second,
-		ResponseHeaderTimeout:  6 * time.Second,
+		ResponseHeaderTimeout:  timeout,
 		MaxResponseHeaderBytes: 64 << 10,
 		IdleConnTimeout:        5 * time.Second,
 		MaxIdleConnsPerHost:    1,
@@ -224,30 +250,7 @@ func downloadMetadataImage(ctx context.Context, raw string, limit int64, timeout
 			return nil, last
 		},
 	}
-	defer transport.CloseIdleConnections()
-	if timeout <= 0 || timeout > 5*time.Minute {
-		timeout = 15 * time.Second
-	}
-	client := &http.Client{
-		Transport: transport,
-		Timeout:   timeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 3 {
-				return errors.New("too many redirects")
-			}
-			if _, why := parseImageURL(req.URL.String()); why != "" {
-				return errors.New("unsafe redirect")
-			}
-			if isPlaceholderImageURL(role, req.URL.String()) {
-				return errors.New("placeholder redirect")
-			}
-			// The transport resolves and pins the address again for every hop.
-			return nil
-		},
-	}
-	return downloadMetadataImageWithClient(ctx, client, startURL, limit, progress, role)
 }
-
 func downloadMetadataImageWithClient(ctx context.Context, client *http.Client, startURL *url.URL, limit int64, progress ProgressFunc, role string) ([]byte, string, string, error) {
 	if limit <= 0 {
 		return nil, "", "total_size_limit", nil
