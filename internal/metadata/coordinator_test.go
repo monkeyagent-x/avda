@@ -162,13 +162,23 @@ func TestSameIdentityMultipleCandidatesMergeWithReviewAndDifferentIdentitiesBloc
 	other := jav321
 	other.ReportedIdentity = "MIDE-899"
 	other.Metadata.Number = "MIDE-899"
+	other.Metadata.Description = "other-number description"
 	c.Adapters["metatube"] = fake{cs: []Candidate{javbus, other}}
+	mixed, err := c.Lookup(context.Background(), q, s)
+	if err != nil {
+		t.Fatalf("mixed-identity lookup error: %v", err)
+	}
+	if mixed.Metadata.Title != "MIDE-898 JavBus Title" || mixed.Metadata.Description != "77-char overview" || !mixed.NeedsReview {
+		t.Fatalf("expected exact MIDE-898 metadata with NeedsReview and without MIDE-899 fields, got %+v (NeedsReview=%v)", mixed.Metadata, mixed.NeedsReview)
+	}
+
+	c.Adapters["metatube"] = fake{cs: []Candidate{other}}
 	blocked, err := c.Lookup(context.Background(), q, s)
 	if err != nil {
 		t.Fatalf("different-identity lookup error: %v", err)
 	}
 	if blocked.Metadata.Title != "" || !blocked.NeedsReview {
-		t.Fatalf("expected blocked empty metadata with NeedsReview, got %+v (NeedsReview=%v)", blocked.Metadata, blocked.NeedsReview)
+		t.Fatalf("expected blocked empty metadata with NeedsReview when outcome has no exact match, got %+v (NeedsReview=%v)", blocked.Metadata, blocked.NeedsReview)
 	}
 }
 
@@ -275,4 +285,62 @@ func TestExactCandidateSelectedOverStreamingEdition(t *testing.T) {
 			t.Fatalf("expected streaming-only candidate to block auto-merge, got %+v (NeedsReview=%v)", r.Metadata, r.NeedsReview)
 		}
 	})
+}
+
+func TestExactCandidateSelectedWhenWrongPrefixCandidateAlsoReturned(t *testing.T) {
+	cases := []struct {
+		requested  string
+		wrong      string
+		exactTitle string
+	}{
+		{requested: "AP-436", wrong: "APAA-436", exactTitle: "媚薬リモバイ中出し本屋痴漢"},
+		{requested: "ABP-012", wrong: "ABPN-012", exactTitle: "あやみ旬果の、エロブラ"},
+		{requested: "STAR-886", wrong: "STARS-886", exactTitle: "僕の彼女はおしゃぶりが我慢出来ない学園のアイドル 小倉由菜"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.requested, func(t *testing.T) {
+			wrong := Candidate{
+				RequestedIdentity: tc.requested,
+				ReportedIdentity:  tc.wrong,
+				Source:            Source{Adapter: "metatube", Upstream: "JavBus", UpstreamID: tc.wrong},
+				Metadata:          Metadata{Number: tc.wrong, Title: tc.wrong + " Wrong Title", Description: "wrong-only description"},
+			}
+			exact := Candidate{
+				RequestedIdentity: tc.requested,
+				ReportedIdentity:  tc.requested,
+				Source:            Source{Adapter: "metatube", Upstream: "JavBus", UpstreamID: tc.requested},
+				Metadata:          Metadata{Number: tc.requested, Title: tc.exactTitle},
+			}
+			for _, order := range []struct {
+				name string
+				cs   []Candidate
+			}{
+				{name: "wrong_first", cs: []Candidate{wrong, exact}},
+				{name: "exact_first", cs: []Candidate{exact, wrong}},
+			} {
+				t.Run(order.name, func(t *testing.T) {
+					c := Coordinator{Adapters: map[string]Adapter{"metatube": fake{cs: order.cs}}}
+					r, err := c.Lookup(context.Background(), MetadataQuery{MediaType: "jav", Number: tc.requested}, Selection{
+						Adapters: []AdapterSelection{{Adapter: "metatube"}},
+					})
+					if err != nil {
+						t.Fatalf("Lookup error = %v", err)
+					}
+					if r.Metadata.Number != tc.requested || r.Metadata.Title != tc.exactTitle {
+						t.Fatalf("expected exact %s metadata (%q), got %+v", tc.requested, tc.exactTitle, r.Metadata)
+					}
+					if r.Metadata.Description != "" {
+						t.Fatalf("wrong prefix candidate must not fill/overwrite exact metadata, got description=%q", r.Metadata.Description)
+					}
+					if !r.NeedsReview {
+						t.Fatal("expected NeedsReview=true when multiple candidates are returned")
+					}
+					if len(r.Outcomes) != 1 || len(r.Outcomes[0].Candidates) != 2 {
+						t.Fatalf("expected both candidates preserved for review, got %+v", r.Outcomes)
+					}
+				})
+			}
+		})
+	}
 }

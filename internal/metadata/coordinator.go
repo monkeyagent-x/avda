@@ -127,28 +127,20 @@ func (c Coordinator) Lookup(ctx context.Context, q MetadataQuery, s Selection) (
 			}
 			requested := NormalizeNumber(q.Number)
 			hasExact := false
-			var firstStreaming *Candidate
-			for idx := range cs {
-				candidate := &cs[idx]
-				if isExactIdentityCandidate(requested, *candidate) {
+			var firstIdentityErr *Error
+			for _, candidate := range cs {
+				if isExactIdentityCandidate(requested, candidate) {
 					hasExact = true
 					continue
 				}
-				if isStreamingEditionCandidate(requested, *candidate) {
-					if firstStreaming == nil {
-						firstStreaming = candidate
+				if firstIdentityErr == nil {
+					if e := ValidateCandidate(q, candidate); e != nil {
+						firstIdentityErr = e.(*Error)
 					}
-					continue
-				}
-				if e := ValidateCandidate(q, *candidate); e != nil {
-					out.Error = e.(*Error)
-					break
 				}
 			}
-			if out.Error == nil && !hasExact && firstStreaming != nil {
-				if e := ValidateCandidate(q, *firstStreaming); e != nil {
-					out.Error = e.(*Error)
-				}
+			if out.Error == nil && !hasExact && firstIdentityErr != nil {
+				out.Error = firstIdentityErr
 			}
 			result.Outcomes[i] = out
 		}(i, sel)
@@ -174,7 +166,7 @@ func (c Coordinator) Lookup(ctx context.Context, q MetadataQuery, s Selection) (
 		if len(out.Candidates) > 1 {
 			result.NeedsReview = true
 			result.Warnings = append(result.Warnings, out.Adapter+": multiple candidates require review")
-			if !sameCandidateIdentityOrStreaming(requested, out.Candidates) {
+			if !hasExactIdentityCandidate(requested, out.Candidates) && !sameCandidateIdentity(out.Candidates) {
 				blocked = true
 			}
 		}
@@ -282,27 +274,13 @@ func isExactIdentityCandidate(requested string, candidate Candidate) bool {
 		NormalizeNumber(candidate.Metadata.Number) == requested
 }
 
-func isStreamingEditionCandidate(requested string, candidate Candidate) bool {
-	reported := NormalizeNumber(candidate.ReportedIdentity)
-	metaNum := NormalizeNumber(candidate.Metadata.Number)
-	return requested != "" && reported == "DG"+requested && (metaNum == "" || metaNum == reported)
-}
-
-func sameCandidateIdentityOrStreaming(requested string, candidates []Candidate) bool {
-	if sameCandidateIdentity(candidates) {
-		return true
-	}
-	hasExact := false
+func hasExactIdentityCandidate(requested string, candidates []Candidate) bool {
 	for _, candidate := range candidates {
 		if isExactIdentityCandidate(requested, candidate) {
-			hasExact = true
-			continue
-		}
-		if !isStreamingEditionCandidate(requested, candidate) {
-			return false
+			return true
 		}
 	}
-	return hasExact
+	return false
 }
 
 func fields(m Metadata) map[string]any {
