@@ -6,12 +6,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Config is server-owned configuration; Token must never be exposed by an API.
@@ -141,6 +143,13 @@ func classify(status int, retry string, body []byte) *metadata.Error {
 		e.Message = "metadata service is temporarily unavailable"
 		e.Retryable = true
 	}
+	if e.Kind == metadata.Protocol {
+		if summary := summarizeRemoteResponse(remoteMessage, payload.Message, body); summary != "" {
+			e.Message = fmt.Sprintf("unexpected metadata service response (HTTP %d: %s)", status, summary)
+		} else {
+			e.Message = fmt.Sprintf("unexpected metadata service response (HTTP %d)", status)
+		}
+	}
 	if e.Kind == metadata.RateLimited {
 		if n, err := strconv.Atoi(retry); err == nil && n >= 0 {
 			e.RetryAfter = time.Duration(n) * time.Second
@@ -155,6 +164,46 @@ func classify(status int, retry string, body []byte) *metadata.Error {
 		}
 	}
 	return e
+}
+
+func summarizeRemoteResponse(remoteMessage, payloadMessage string, body []byte) string {
+	candidates := []string{remoteMessage, payloadMessage, string(body)}
+	for _, raw := range candidates {
+		cleaned := sanitizeSummary(raw, 160)
+		if cleaned != "" {
+			return cleaned
+		}
+	}
+	return ""
+}
+
+func sanitizeSummary(raw string, maxRunes int) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	spacePending := false
+	runes := 0
+	for _, r := range strings.TrimSpace(raw) {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			if b.Len() > 0 {
+				spacePending = true
+			}
+			continue
+		}
+		if spacePending {
+			if runes+1 > maxRunes {
+				break
+			}
+			b.WriteByte(' ')
+			runes++
+			spacePending = false
+		}
+		if runes+1 > maxRunes {
+			break
+		}
+		b.WriteRune(r)
+		runes++
+	}
+	return strings.TrimSpace(b.String())
 }
 func queryContext(ctx context.Context, q metadata.MetadataQuery) (context.Context, context.CancelFunc) {
 	if q.Timeout > 0 {

@@ -285,6 +285,8 @@ func (a *MetaTube) Lookup(ctx context.Context, q metadata.MetadataQuery) ([]meta
 		return nil, metadata.NewError(metadata.NotFound, "no matching movie found", false)
 	}
 	candidates := make([]metadata.Candidate, 0, len(*envelope.Data))
+	exactIndices := make([]int, 0, len(*envelope.Data))
+	var firstIdentityErr error
 	for _, m := range *envelope.Data {
 		if m.ID == "" || m.Provider == "" || m.Title == "" {
 			return candidates, metadata.NewError(metadata.Protocol, "incomplete movie search record", false)
@@ -300,12 +302,19 @@ func (a *MetaTube) Lookup(ctx context.Context, q metadata.MetadataQuery) ([]meta
 			c.Metadata.Rating = &metadata.Rating{Score: m.Score, Source: m.Provider}
 		}
 		if err := metadata.ValidateCandidate(q, c); err != nil {
-			return append(candidates, c), err
+			if firstIdentityErr == nil {
+				firstIdentityErr = err
+			}
+		} else {
+			exactIndices = append(exactIndices, len(candidates))
 		}
 		candidates = append(candidates, c)
 	}
-	if len(candidates) == 1 {
-		c := &candidates[0]
+	if len(exactIndices) == 0 && firstIdentityErr != nil {
+		return candidates, firstIdentityErr
+	}
+	if len(exactIndices) == 1 {
+		c := &candidates[exactIndices[0]]
 		var detail struct {
 			Data *mtMovie `json:"data"`
 		}

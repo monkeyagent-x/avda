@@ -171,3 +171,108 @@ func TestSameIdentityMultipleCandidatesMergeWithReviewAndDifferentIdentitiesBloc
 		t.Fatalf("expected blocked empty metadata with NeedsReview, got %+v (NeedsReview=%v)", blocked.Metadata, blocked.NeedsReview)
 	}
 }
+
+func TestValidateQueryAllowsDigitPrefixedPublicNumber(t *testing.T) {
+	for _, number := range []string{"459TEN-031", "459ten-031", "3DSVR-001", "IPX-535"} {
+		if err := ValidateQuery(MetadataQuery{MediaType: "jav", Number: number}); err != nil {
+			t.Fatalf("ValidateQuery(%q) = %v, want nil", number, err)
+		}
+	}
+	for _, invalid := range []string{"123-456", "2026-01", "459TEN", "ABC"} {
+		if err := ValidateQuery(MetadataQuery{MediaType: "jav", Number: invalid}); err == nil {
+			t.Fatalf("ValidateQuery(%q) = nil, want error", invalid)
+		}
+	}
+}
+
+func TestIdentityConflictPreservesCandidatesWithoutAutoMetadata(t *testing.T) {
+	cases := []struct {
+		requested string
+		reported  string
+	}{
+		{requested: "AP-436", reported: "APAA-436"},
+		{requested: "ABP-012", reported: "ABPN-012"},
+		{requested: "STAR-886", reported: "STARS-886"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.requested, func(t *testing.T) {
+			mismatch := Candidate{
+				RequestedIdentity: tc.requested,
+				ReportedIdentity:  tc.reported,
+				Source:            Source{Adapter: "metatube", Upstream: "JavBus", UpstreamID: tc.reported},
+				Metadata:          Metadata{Number: tc.reported, Title: tc.reported + " Title"},
+			}
+			c := Coordinator{Adapters: map[string]Adapter{"metatube": fake{cs: []Candidate{mismatch}}}}
+			r, err := c.Lookup(context.Background(), MetadataQuery{MediaType: "jav", Number: tc.requested}, Selection{
+				Adapters: []AdapterSelection{{Adapter: "metatube"}},
+			})
+			if err != nil {
+				t.Fatalf("Lookup error = %v, want nil", err)
+			}
+			if !r.NeedsReview {
+				t.Fatal("expected NeedsReview=true")
+			}
+			if r.Metadata.Number != "" || r.Metadata.Title != "" {
+				t.Fatalf("expected empty auto-merged metadata on identity conflict, got %+v", r.Metadata)
+			}
+			if len(r.Outcomes) != 1 || len(r.Outcomes[0].Candidates) != 1 || r.Outcomes[0].Candidates[0].ReportedIdentity != tc.reported {
+				t.Fatalf("expected mismatched candidate preserved in Outcomes, got %+v", r.Outcomes)
+			}
+		})
+	}
+}
+
+func TestExactCandidateSelectedOverStreamingEdition(t *testing.T) {
+	exact := Candidate{
+		RequestedIdentity: "CEMD-088",
+		ReportedIdentity:  "CEMD-088",
+		Source:            Source{Adapter: "metatube", Upstream: "JavBus", UpstreamID: "cemd00088"},
+		Metadata:          Metadata{Number: "CEMD-088", Title: "CEMD-088 Exact Title"},
+	}
+	streaming := Candidate{
+		RequestedIdentity: "CEMD-088",
+		ReportedIdentity:  "DGCEMD-088",
+		Source:            Source{Adapter: "metatube", Upstream: "DMM", UpstreamID: "dgcemd00088"},
+		Metadata:          Metadata{Number: "DGCEMD-088", Title: "DGCEMD-088 Streaming Title", Description: "streaming-only description"},
+	}
+
+	for _, tc := range []struct {
+		name string
+		cs   []Candidate
+	}{
+		{name: "exact_first", cs: []Candidate{exact, streaming}},
+		{name: "streaming_first", cs: []Candidate{streaming, exact}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := Coordinator{Adapters: map[string]Adapter{"metatube": fake{cs: tc.cs}}}
+			r, err := c.Lookup(context.Background(), MetadataQuery{MediaType: "jav", Number: "CEMD-088"}, Selection{
+				Adapters: []AdapterSelection{{Adapter: "metatube"}},
+			})
+			if err != nil {
+				t.Fatalf("Lookup error = %v", err)
+			}
+			if r.Metadata.Number != "CEMD-088" || r.Metadata.Title != "CEMD-088 Exact Title" {
+				t.Fatalf("expected exact CEMD-088 metadata, got %+v", r.Metadata)
+			}
+			if r.Metadata.Description != "" {
+				t.Fatalf("streaming edition must not fill/overwrite exact metadata, got description=%q", r.Metadata.Description)
+			}
+			if len(r.Outcomes) != 1 || len(r.Outcomes[0].Candidates) != 2 {
+				t.Fatalf("expected both candidates preserved for inspection, got %+v", r.Outcomes)
+			}
+		})
+	}
+
+	t.Run("streaming_only_still_blocks", func(t *testing.T) {
+		c := Coordinator{Adapters: map[string]Adapter{"metatube": fake{cs: []Candidate{streaming}}}}
+		r, err := c.Lookup(context.Background(), MetadataQuery{MediaType: "jav", Number: "CEMD-088"}, Selection{
+			Adapters: []AdapterSelection{{Adapter: "metatube"}},
+		})
+		if err != nil {
+			t.Fatalf("Lookup error = %v", err)
+		}
+		if r.Metadata.Title != "" || !r.NeedsReview {
+			t.Fatalf("expected streaming-only candidate to block auto-merge, got %+v (NeedsReview=%v)", r.Metadata, r.NeedsReview)
+		}
+	})
+}

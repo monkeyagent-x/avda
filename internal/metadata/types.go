@@ -141,7 +141,7 @@ type ActorIdentityLookup interface {
 // NormalizeNumber deliberately does not remove zeroes or suffixes, or interpret content IDs.
 func NormalizeNumber(s string) string { return strings.ToUpper(strings.TrimSpace(s)) }
 
-var conventionalNumber = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]+(?:[A-Z0-9-]*)$`)
+var conventionalNumber = regexp.MustCompile(`^[A-Z0-9]*[A-Z][A-Z0-9]*-[0-9]+(?:[A-Z0-9-]*)$`)
 
 func ValidateQuery(q MetadataQuery) error {
 	if q.MediaType != "" && q.MediaType != "jav" {

@@ -125,10 +125,29 @@ func (c Coordinator) Lookup(ctx context.Context, q MetadataQuery, s Selection) (
 					out.Error = NewError(Unavailable, "adapter lookup failed", false)
 				}
 			}
-			for _, candidate := range cs {
-				if e := ValidateCandidate(q, candidate); e != nil {
+			requested := NormalizeNumber(q.Number)
+			hasExact := false
+			var firstStreaming *Candidate
+			for idx := range cs {
+				candidate := &cs[idx]
+				if isExactIdentityCandidate(requested, *candidate) {
+					hasExact = true
+					continue
+				}
+				if isStreamingEditionCandidate(requested, *candidate) {
+					if firstStreaming == nil {
+						firstStreaming = candidate
+					}
+					continue
+				}
+				if e := ValidateCandidate(q, *candidate); e != nil {
 					out.Error = e.(*Error)
 					break
+				}
+			}
+			if out.Error == nil && !hasExact && firstStreaming != nil {
+				if e := ValidateCandidate(q, *firstStreaming); e != nil {
+					out.Error = e.(*Error)
 				}
 			}
 			result.Outcomes[i] = out
@@ -138,10 +157,15 @@ func (c Coordinator) Lookup(ctx context.Context, q MetadataQuery, s Selection) (
 	if ctx.Err() != nil {
 		return result, NewError(Cancelled, "lookup cancelled", false)
 	}
+	requested := NormalizeNumber(q.Number)
 	blocked := false
 	for _, out := range result.Outcomes {
 		if out.Error != nil {
-			result.Warnings = append(result.Warnings, out.Adapter+": "+string(out.Error.Kind))
+			warning := out.Adapter + ": " + string(out.Error.Kind)
+			if out.Error.Kind == Protocol && strings.TrimSpace(out.Error.Message) != "" {
+				warning += " (" + strings.TrimSpace(out.Error.Message) + ")"
+			}
+			result.Warnings = append(result.Warnings, warning)
 			if out.Error.Kind == IdentityConflict {
 				blocked = true
 				result.NeedsReview = true
@@ -150,7 +174,7 @@ func (c Coordinator) Lookup(ctx context.Context, q MetadataQuery, s Selection) (
 		if len(out.Candidates) > 1 {
 			result.NeedsReview = true
 			result.Warnings = append(result.Warnings, out.Adapter+": multiple candidates require review")
-			if !sameCandidateIdentity(out.Candidates) {
+			if !sameCandidateIdentityOrStreaming(requested, out.Candidates) {
 				blocked = true
 			}
 		}
@@ -167,6 +191,9 @@ func (c Coordinator) Lookup(ctx context.Context, q MetadataQuery, s Selection) (
 			continue
 		}
 		for _, candidate := range out.Candidates {
+			if !isExactIdentityCandidate(requested, candidate) {
+				continue
+			}
 			for _, w := range candidate.Warnings {
 				result.Warnings = append(result.Warnings, w)
 				result.NeedsReview = true
@@ -247,6 +274,35 @@ func sameCandidateIdentity(candidates []Candidate) bool {
 		}
 	}
 	return true
+}
+
+func isExactIdentityCandidate(requested string, candidate Candidate) bool {
+	return requested != "" &&
+		NormalizeNumber(candidate.ReportedIdentity) == requested &&
+		NormalizeNumber(candidate.Metadata.Number) == requested
+}
+
+func isStreamingEditionCandidate(requested string, candidate Candidate) bool {
+	reported := NormalizeNumber(candidate.ReportedIdentity)
+	metaNum := NormalizeNumber(candidate.Metadata.Number)
+	return requested != "" && reported == "DG"+requested && (metaNum == "" || metaNum == reported)
+}
+
+func sameCandidateIdentityOrStreaming(requested string, candidates []Candidate) bool {
+	if sameCandidateIdentity(candidates) {
+		return true
+	}
+	hasExact := false
+	for _, candidate := range candidates {
+		if isExactIdentityCandidate(requested, candidate) {
+			hasExact = true
+			continue
+		}
+		if !isStreamingEditionCandidate(requested, candidate) {
+			return false
+		}
+	}
+	return hasExact
 }
 
 func fields(m Metadata) map[string]any {

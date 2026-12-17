@@ -352,3 +352,106 @@ func TestDMMPosterURLPrefersHighResWithFallback(t *testing.T) {
 		})
 	}
 }
+
+func TestClassifyPreservesProtocolStatusAndSummary(t *testing.T) {
+	cases := []struct {
+		name        string
+		status      int
+		body        string
+		wantContain []string
+	}{
+		{
+			name:        "json_error_message",
+			status:      http.StatusBadRequest,
+			body:        `{"error":{"code":400,"message":"invalid provider query for POW-033"}}`,
+			wantContain: []string{"400", "invalid provider query for POW-033"},
+		},
+		{
+			name:        "plain_text_body",
+			status:      http.StatusUnprocessableEntity,
+			body:        "upstream parser failed\nfor POW-033",
+			wantContain: []string{"422", "upstream parser failed for POW-033"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := classify(tc.status, "", []byte(tc.body))
+			if err.Kind != metadata.Protocol || err.Status != tc.status {
+				t.Fatalf("classify = (%s, %d), want (%s, %d)", err.Kind, err.Status, metadata.Protocol, tc.status)
+			}
+			for _, want := range tc.wantContain {
+				if !strings.Contains(err.Message, want) {
+					t.Fatalf("error message %q does not contain %q", err.Message, want)
+				}
+			}
+		})
+	}
+}
+
+func TestMetaTubeLookupPreservesExactAndStreamingCandidates(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/movies/search":
+			fmt.Fprint(w, `{"data":[
+				{"id":"dgcemd00088","number":"DGCEMD-088","title":"Streaming Title","provider":"DMM","cover_url":"https://example.test/dg.jpg"},
+				{"id":"cemd00088","number":"CEMD-088","title":"Exact Title","provider":"JavBus","cover_url":"https://example.test/exact.jpg"}
+			]}`)
+		case "/v1/movies/JavBus/cemd00088":
+			fmt.Fprint(w, `{"data":{"id":"cemd00088","number":"CEMD-088","title":"Exact Title","provider":"JavBus","runtime":115}}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	mt, err := NewMetaTube(Config{Endpoint: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := mt.Lookup(context.Background(), metadata.MetadataQuery{MediaType: "jav", Number: "CEMD-088"})
+	if err != nil {
+		t.Fatalf("MetaTube.Lookup error = %v, want nil", err)
+	}
+	if len(cs) != 2 {
+		t.Fatalf("len(candidates) = %d, want 2", len(cs))
+	}
+	var foundExact bool
+	for _, c := range cs {
+		if c.ReportedIdentity == "CEMD-088" {
+			foundExact = true
+			if c.Metadata.Runtime != 115 {
+				t.Fatalf("exact candidate did not receive detail runtime: %+v", c)
+			}
+		}
+	}
+	if !foundExact {
+		t.Fatalf("exact candidate CEMD-088 missing from %+v", cs)
+	}
+}
+
+func TestMetaTubeLookupDigitPrefixedNumber(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/movies/search":
+			if got := r.URL.Query().Get("q"); got != "459TEN-031" {
+				t.Fatalf("query q = %q, want 459TEN-031", got)
+			}
+			fmt.Fprint(w, `{"data":[{"id":"459ten031","number":"459TEN-031","title":"459TEN-031 Title","provider":"JavBus"}]}`)
+		case "/v1/movies/JavBus/459ten031":
+			fmt.Fprint(w, `{"data":{"id":"459ten031","number":"459TEN-031","title":"459TEN-031 Title","provider":"JavBus","runtime":90}}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	mt, err := NewMetaTube(Config{Endpoint: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs, err := mt.Lookup(context.Background(), metadata.MetadataQuery{MediaType: "jav", Number: "459TEN-031"})
+	if err != nil || len(cs) != 1 || cs[0].Metadata.Number != "459TEN-031" || cs[0].Metadata.Runtime != 90 {
+		t.Fatalf("MetaTube.Lookup(459TEN-031) = (%+v, %v)", cs, err)
+	}
+}
