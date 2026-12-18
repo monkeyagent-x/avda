@@ -143,28 +143,32 @@ function OperationResultView({
         return <li key={outcome.adapter}><MetadataSourceLink source={candidate?.source as { adapter?: string; upstream?: string; url?: string } | undefined} /><span>{outcome.error?.message || (outcome.candidates?.length ? `找到 ${outcome.candidates.length} 条候选` : "未找到候选")}</span></li>;
       })}</ul></div>}
       {candidates.length > 1 && onSelectCandidateKey && (
-        <div className="operation-result-note" role="region" aria-label="选择要应用的候选结果">
-          <strong>共找到 {candidates.length} 条候选结果，请选择要应用的一条：</strong>
-          <div className="mt-2 grid gap-2">
+        <div className="metadata-candidate-picker" role="region" aria-label="选择要应用的候选结果">
+          <div className="metadata-candidate-picker-header">
+            <strong>共找到 {candidates.length} 条候选结果，请选择要应用的一条：</strong>
+          </div>
+          <div className="metadata-candidate-list">
             {candidates.map((choice) => {
               const active = selectedCandidate?.key === choice.key;
               return (
-                <label key={choice.key} className="flex cursor-pointer items-start gap-2 rounded border border-[#ded4d2] bg-white/80 px-3 py-2 text-sm">
+                <label key={choice.key} className={`metadata-candidate-row is-selectable${active ? " is-selected" : ""}`}>
                   <input
+                    className="metadata-candidate-radio"
                     type="radio"
                     name={`metadata-candidate-${operation.id}`}
                     checked={active}
                     onChange={() => onSelectCandidateKey(choice.key)}
                   />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
+                  <div className="metadata-candidate-meta">
+                    <div className="metadata-candidate-head">
                       <MetadataSourceLink source={{ adapter: choice.adapter, upstream: choice.upstream, url: choice.url }} />
-                      <code>{choice.number || choice.reportedIdentity || "未知番号"}</code>
-                      {!choice.exactMatch && <span className="text-xs text-[#9b3d2b]">（番号不完全一致）</span>}
+                      <code className="metadata-candidate-number">{choice.number || choice.reportedIdentity || "未知番号"}</code>
+                      {!choice.exactMatch && <span className="metadata-candidate-mismatch">番号不完全一致</span>}
+                      {active && <span className="metadata-candidate-active">已选择</span>}
                     </div>
-                    {choice.title && <div className="text-xs text-[#3f3836]">{choice.title}</div>}
+                    {choice.title && <div className="metadata-candidate-title">{choice.title}</div>}
                     {(choice.releaseDate || choice.actors.length > 0) && (
-                      <div className="text-xs text-[#6f6663]">
+                      <div className="metadata-candidate-detail">
                         {[choice.releaseDate, choice.actors.slice(0, 4).join("、")].filter(Boolean).join(" · ")}
                       </div>
                     )}
