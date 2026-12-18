@@ -7,7 +7,7 @@ import { MetadataSourceLink } from "./MetadataSourceLink";
 import { FilePlanDiff } from "./FilePlanDiff";
 import { LibraryRescrapeDiffView, LibraryRescrapeReceiptView, parseRescrapePlan, parseRescrapeReceipt } from "./LibraryRescrapePanel";
 import { LibraryBatchRescrapeResultView } from "./LibraryBatchRescrapePanel";
-import { rescrapeRecoveryLabel } from "./rescrapeHelpers";
+import { extractMetadataCandidates, rescrapeRecoveryLabel } from "./rescrapeHelpers";
 
 const statusLabel: Record<Operation["status"], string> = {
   pending: "等待处理",
@@ -97,12 +97,23 @@ function retryableJavDBAdd(operation: Operation) {
     && ["javdb_not_configured", "javdb_search_unavailable", "javdb_exact_match_missing", "javdb_exact_match_ambiguous", "javdb_exact_match_invalid", "javdb_list_not_found", "javdb_add_not_attempted"].includes(operation.error_code || "");
 }
 
-function OperationResultView({ operation }: { operation: Operation }) {
+function OperationResultView({
+  operation,
+  selectedCandidateKey,
+  onSelectCandidateKey,
+}: {
+  operation: Operation;
+  selectedCandidateKey?: string;
+  onSelectCandidateKey?: (key: string) => void;
+}) {
   const value = record(operation.result);
   if (!value) return null;
   if (operation.kind === "metadata.lookup") {
     const result = value as unknown as MetadataResult;
-    const metadata = record(result.metadata) || {};
+    const candidates = extractMetadataCandidates(result, operation.media_key || displayValue(record(result.metadata)?.number));
+    const selectedCandidate = candidates.find((candidate) => candidate.key === selectedCandidateKey)
+      || (candidates.length > 1 ? candidates.find((candidate) => candidate.exactMatch) : undefined);
+    const metadata = (selectedCandidate ? selectedCandidate.metadata : record(result.metadata)) || {};
     const fields = ([
       ["番号", metadata.number], ["标题", metadata.title], ["发行日期", metadata.release_date],
       ["片商", metadata.maker], ["导演", metadata.director], ["系列", metadata.series],
@@ -131,6 +142,39 @@ function OperationResultView({ operation }: { operation: Operation }) {
         const candidate = record(outcome.candidates?.[0]);
         return <li key={outcome.adapter}><MetadataSourceLink source={candidate?.source as { adapter?: string; upstream?: string; url?: string } | undefined} /><span>{outcome.error?.message || (outcome.candidates?.length ? `找到 ${outcome.candidates.length} 条候选` : "未找到候选")}</span></li>;
       })}</ul></div>}
+      {candidates.length > 1 && onSelectCandidateKey && (
+        <div className="operation-result-note" role="region" aria-label="选择要应用的候选结果">
+          <strong>共找到 {candidates.length} 条候选结果，请选择要应用的一条：</strong>
+          <div className="mt-2 grid gap-2">
+            {candidates.map((choice) => {
+              const active = selectedCandidate?.key === choice.key;
+              return (
+                <label key={choice.key} className="flex cursor-pointer items-start gap-2 rounded border border-[#ded4d2] bg-white/80 px-3 py-2 text-sm">
+                  <input
+                    type="radio"
+                    name={`metadata-candidate-${operation.id}`}
+                    checked={active}
+                    onChange={() => onSelectCandidateKey(choice.key)}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <MetadataSourceLink source={{ adapter: choice.adapter, upstream: choice.upstream, url: choice.url }} />
+                      <code>{choice.number || choice.reportedIdentity || "未知番号"}</code>
+                      {!choice.exactMatch && <span className="text-xs text-[#9b3d2b]">（番号不完全一致）</span>}
+                    </div>
+                    {choice.title && <div className="text-xs text-[#3f3836]">{choice.title}</div>}
+                    {(choice.releaseDate || choice.actors.length > 0) && (
+                      <div className="text-xs text-[#6f6663]">
+                        {[choice.releaseDate, choice.actors.slice(0, 4).join("、")].filter(Boolean).join(" · ")}
+                      </div>
+                    )}
+                  </div>
+                </label>
+              );
+            })}
+          </div>
+        </div>
+      )}
       {!!result.warnings?.length && <p className="operation-result-note">{result.warnings.join("；")}</p>}
     </div>;
   }
@@ -230,7 +274,7 @@ export interface OperationDetailPanelProps {
   onSetInboxClosed: (id: string, closed: boolean) => Promise<Operation>;
   onRetry: (operation: Operation) => Promise<void>;
   onApply: (previewID: string, planVersion: string) => Promise<void>;
-  onContinueWithMetadata: (operation: Operation) => void;
+  onContinueWithMetadata: (operation: Operation, selectedMetadata?: Record<string, unknown>) => void;
   modal?: boolean;
   onClose?: () => void;
 }
@@ -246,6 +290,8 @@ export function OperationDetailPanel({ operation: selectedOperation, events: sel
   const [recoveryBusy, setRecoveryBusy] = useState(false);
   const [recoveryError, setRecoveryError] = useState<{ operationID: string; message: string }>();
   const [recoveryDetail, setRecoveryDetail] = useState<{ operation: Operation; events: OperationEvent[] }>();
+  const [selectedCandidateKey, setSelectedCandidateKey] = useState("");
+  useEffect(() => { setSelectedCandidateKey(""); }, [selectedOperation?.id]);
   const selectedPending = selectedOperation?.status === "pending" || selectedOperation?.status === "running";
   const latestRecovery = selectedPending && recoveryDetail?.operation.id === selectedOperation.id ? recoveryDetail : undefined;
   const operation = latestRecovery?.operation ?? selectedOperation;
@@ -375,11 +421,22 @@ export function OperationDetailPanel({ operation: selectedOperation, events: sel
               />
             </>
           ) : (
-            <OperationResultView operation={operation} />
+            <OperationResultView
+              operation={operation}
+              selectedCandidateKey={selectedCandidateKey}
+              onSelectCandidateKey={setSelectedCandidateKey}
+            />
           )}
           {operation.status === "succeeded" && !operation.workflow_candidate_id && operation.kind === "files.preview" && plan && !plan.blockers?.length && !hasApply && <div className="operation-detail-next"><p>预览通过。确认后会将列出的来源文件移动到目标目录。</p><Button className="primary" disabled={busy} onClick={() => void onApply(operation.id, plan.version)}>确认并移动文件</Button></div>}
           {operation.status === "succeeded" && !operation.workflow_candidate_id && operation.kind === "library.rescrape_preview" && rescrapePlan && !rescrapePlan.blockers?.length && !hasApply && <div className="operation-detail-next"><p>差异预览通过。确认后只更新选定的 NFO、海报或横版图，视频与 STRM 文件保持原字节不变。</p><Button className="primary" disabled={busy} onClick={() => void onApply(operation.id, rescrapePlan.version)}>确认并更新元数据文件</Button></div>}
-          {operation.status === "succeeded" && !operation.workflow_candidate_id && operation.kind === "metadata.lookup" && <div className="operation-detail-next"><p>{suggestedTitle ? `已得到标题“${suggestedTitle}”，可以继续检查文件整理计划。` : "可以继续生成文件整理计划。"}</p><Button className="primary" onClick={() => onContinueWithMetadata(operation)}>继续预览文件整理</Button></div>}
+          {operation.status === "succeeded" && !operation.workflow_candidate_id && operation.kind === "metadata.lookup" && (() => {
+            const lookupResult = record(operation.result) as unknown as MetadataResult | undefined;
+            const lookupCandidates = extractMetadataCandidates(lookupResult, operation.media_key || displayValue(record(lookupResult?.metadata)?.number));
+            const chosen = lookupCandidates.find((candidate) => candidate.key === selectedCandidateKey)
+              || (lookupCandidates.length > 1 ? lookupCandidates.find((candidate) => candidate.exactMatch) : undefined);
+            const chosenTitle = chosen?.title || suggestedTitle;
+            return <div className="operation-detail-next"><p>{chosenTitle ? `已选择标题“${chosenTitle}”，可以继续检查文件整理计划。` : "可以继续生成文件整理计划。"}</p><Button className="primary" onClick={() => onContinueWithMetadata(operation, chosen?.metadata)}>{lookupCandidates.length > 1 ? "使用所选候选预览文件整理" : "继续预览文件整理"}</Button></div>;
+          })()}
           {recoveryLabel && <div className="operation-detail-next">
             <Button disabled={busy || recoveryBusy} onClick={async () => {
               setRecoveryError(undefined);
@@ -659,9 +716,9 @@ export default function OperationsPage({
       }}
       onRetry={onRetry}
       onApply={onApply}
-      onContinueWithMetadata={(operation) => {
+      onContinueWithMetadata={(operation, selectedMetadata) => {
         const result = record(operation.result) || {};
-        const metadata = record(result.metadata) || {};
+        const metadata = selectedMetadata || record(result.metadata) || {};
         const identity = displayValue(metadata.number) || operation.media_key || "";
         const title = displayValue(metadata.title);
         const actors = Array.isArray(metadata.actors) ? metadata.actors.filter((actor): actor is string => typeof actor === "string") : [];

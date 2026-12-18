@@ -19,30 +19,39 @@ import (
 	"avda/internal/store"
 )
 
+type selectedCandidateRef struct {
+	Adapter    string `json:"adapter"`
+	Upstream   string `json:"upstream,omitempty"`
+	UpstreamID string `json:"upstream_id,omitempty"`
+	Number     string `json:"number,omitempty"`
+}
+
 type libraryRescrapePreviewRequest struct {
-	WorkContextID    string                       `json:"work_context_id,omitempty"`
-	Root             string                       `json:"root"`
-	TargetPath       string                       `json:"target_path"`
-	Number           string                       `json:"number"`
-	Adapters         []string                     `json:"adapters,omitempty"`
-	MetaTubeUpstream string                       `json:"metatube_upstream,omitempty"`
-	Overrides        map[string]metadata.Override `json:"overrides,omitempty"`
-	IncludeNFO       *bool                        `json:"include_nfo,omitempty"`
-	IncludePoster    *bool                        `json:"include_poster,omitempty"`
-	IncludeCover     *bool                        `json:"include_cover,omitempty"`
+	WorkContextID     string                       `json:"work_context_id,omitempty"`
+	Root              string                       `json:"root"`
+	TargetPath        string                       `json:"target_path"`
+	Number            string                       `json:"number"`
+	Adapters          []string                     `json:"adapters,omitempty"`
+	MetaTubeUpstream  string                       `json:"metatube_upstream,omitempty"`
+	SelectedCandidate *selectedCandidateRef        `json:"selected_candidate,omitempty"`
+	Overrides         map[string]metadata.Override `json:"overrides,omitempty"`
+	IncludeNFO        *bool                        `json:"include_nfo,omitempty"`
+	IncludePoster     *bool                        `json:"include_poster,omitempty"`
+	IncludeCover      *bool                        `json:"include_cover,omitempty"`
 }
 
 type libraryRescrapePreviewInput struct {
-	WorkContextID    string                       `json:"work_context_id,omitempty"`
-	Root             string                       `json:"root"`
-	TargetPath       string                       `json:"target_path"`
-	Number           string                       `json:"number"`
-	Adapters         []string                     `json:"adapters"`
-	MetaTubeUpstream string                       `json:"metatube_upstream,omitempty"`
-	Overrides        map[string]metadata.Override `json:"overrides,omitempty"`
-	Normalization    metadata.NormalizationRules  `json:"normalization"`
-	Options          files.RescrapeOptions        `json:"options"`
-	RequestDigest    string                       `json:"request_digest,omitempty"`
+	WorkContextID     string                       `json:"work_context_id,omitempty"`
+	Root              string                       `json:"root"`
+	TargetPath        string                       `json:"target_path"`
+	Number            string                       `json:"number"`
+	Adapters          []string                     `json:"adapters"`
+	MetaTubeUpstream  string                       `json:"metatube_upstream,omitempty"`
+	SelectedCandidate *selectedCandidateRef        `json:"selected_candidate,omitempty"`
+	Overrides         map[string]metadata.Override `json:"overrides,omitempty"`
+	Normalization     metadata.NormalizationRules  `json:"normalization"`
+	Options           files.RescrapeOptions        `json:"options"`
+	RequestDigest     string                       `json:"request_digest,omitempty"`
 }
 
 type libraryRescrapePreviewResult struct {
@@ -154,6 +163,20 @@ func (s *server) createLibraryRescrapePreviewOperation(w http.ResponseWriter, r 
 		fail(w, http.StatusBadRequest, "invalid_request", "必须选择 MetaTube 才能指定其上游来源")
 		return
 	}
+	var selectedCandidate *selectedCandidateRef
+	if request.SelectedCandidate != nil {
+		ref := selectedCandidateRef{
+			Adapter:    strings.TrimSpace(request.SelectedCandidate.Adapter),
+			Upstream:   strings.TrimSpace(request.SelectedCandidate.Upstream),
+			UpstreamID: strings.TrimSpace(request.SelectedCandidate.UpstreamID),
+			Number:     metadata.NormalizeNumber(request.SelectedCandidate.Number),
+		}
+		if ref.Adapter == "" || !seen[ref.Adapter] {
+			fail(w, http.StatusBadRequest, "invalid_request", "所选候选来源不在当前选择的元数据来源中")
+			return
+		}
+		selectedCandidate = &ref
+	}
 
 	if !includeNFO && !includePoster && !includeCover {
 		fail(w, http.StatusBadRequest, "invalid_request", "请至少选择一项要更新的元数据文件（NFO、海报或横版图）")
@@ -182,16 +205,17 @@ func (s *server) createLibraryRescrapePreviewOperation(w http.ResponseWriter, r 
 	}
 
 	input := libraryRescrapePreviewInput{
-		WorkContextID:    strings.TrimSpace(request.WorkContextID),
-		Root:             "library",
-		TargetPath:       validatedPath,
-		Number:           normalizedNumber,
-		Adapters:         adapters,
-		MetaTubeUpstream: upstream,
-		Overrides:        request.Overrides,
-		Normalization:    settings.Processing.Normalization,
-		Options:          opts,
-		RequestDigest:    requestDigest,
+		WorkContextID:     strings.TrimSpace(request.WorkContextID),
+		Root:              "library",
+		TargetPath:        validatedPath,
+		Number:            normalizedNumber,
+		Adapters:          adapters,
+		MetaTubeUpstream:  upstream,
+		SelectedCandidate: selectedCandidate,
+		Overrides:         request.Overrides,
+		Normalization:     settings.Processing.Normalization,
+		Options:           opts,
+		RequestDigest:     requestDigest,
 	}
 	s.enqueueLibraryRescrapePreview(w, key, "", input)
 }
@@ -463,13 +487,25 @@ func (s *server) runLibraryRescrapePreviewItem(parent context.Context, cfg files
 		return "failed", code, message, files.RescrapePlan{}, rawMetadata
 	}
 
-	var parsed struct {
-		Metadata    metadata.Metadata          `json:"metadata"`
-		NeedsReview bool                       `json:"needs_review"`
-		Differences map[string]json.RawMessage `json:"differences"`
-	}
+	var parsed metadata.Result
 	if err := json.Unmarshal(rawMetadata, &parsed); err != nil {
 		return "failed", "lookup_failed", "元数据响应无法解析", files.RescrapePlan{}, rawMetadata
+	}
+	if input.SelectedCandidate != nil {
+		chosen, found := selectRescrapeCandidate(parsed.Outcomes, *input.SelectedCandidate)
+		if !found {
+			return "failed", "selected_candidate_not_found", "未找到所选候选结果，请重新查询后选择", files.RescrapePlan{}, rawMetadata
+		}
+		normalized, _ := metadata.Normalize(chosen.Metadata, input.Normalization)
+		parsed.Metadata = normalized
+		if parsed.Provenance == nil {
+			parsed.Provenance = map[string]metadata.Source{}
+		}
+		parsed.Provenance["title"] = chosen.Source
+		parsed.Provenance["number"] = chosen.Source
+		if updatedRaw, mErr := json.Marshal(parsed); mErr == nil {
+			rawMetadata = updatedRaw
+		}
 	}
 
 	plan, planErr := files.BuildLibraryRescrapePlan(ctx, cfg, input.Options, parsed.Metadata)
@@ -553,4 +589,25 @@ func (s *server) executeLibraryRescrapeApplyOperation(parent context.Context, id
 		return
 	}
 	_ = s.store.FinishOperation(id, "succeeded", "", "", encoded)
+}
+
+func selectRescrapeCandidate(outcomes []metadata.Outcome, ref selectedCandidateRef) (metadata.Candidate, bool) {
+	for _, out := range outcomes {
+		if out.Adapter != ref.Adapter {
+			continue
+		}
+		for _, candidate := range out.Candidates {
+			if ref.Upstream != "" && !strings.EqualFold(strings.TrimSpace(candidate.Source.Upstream), ref.Upstream) {
+				continue
+			}
+			if ref.UpstreamID != "" && strings.TrimSpace(candidate.Source.UpstreamID) != ref.UpstreamID {
+				continue
+			}
+			if ref.Number != "" && metadata.NormalizeNumber(candidate.Metadata.Number) != ref.Number {
+				continue
+			}
+			return candidate, true
+		}
+	}
+	return metadata.Candidate{}, false
 }

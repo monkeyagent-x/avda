@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   buildRescrapePreviewPayload,
   extractMetaTubeCandidates,
+  extractMetadataCandidates,
   rescrapeRecoveryLabel,
   resolveEnabledAdapters,
 } from "../src/rescrapeHelpers.ts";
@@ -88,4 +89,60 @@ test("single rescrape recovery asks for a fresh preview with evidence-backed sco
   assert.equal(rescrapeRecoveryLabel({ status: "failed", error_code: "stale_plan" }, null), "按当前文件重新预览");
   assert.equal(rescrapeRecoveryLabel({ status: "failed", error_code: "rescrape_apply_failed" }, null), "");
   assert.equal(rescrapeRecoveryLabel({ status: "succeeded" }, failedAssets), "");
+});
+
+test("extractMetadataCandidates lists all candidates across adapters and MetaTube upstreams", () => {
+  const result = {
+    metadata: { number: "AP-436", title: "Exact AP-436" },
+    provenance: {},
+    differences: {},
+    needs_review: true,
+    outcomes: [
+      {
+        adapter: "metatube",
+        duration: 100,
+        candidates: [
+          {
+            requested_identity: "AP-436",
+            reported_identity: "APAA-436",
+            source: { adapter: "metatube", upstream: "JavBus", upstream_id: "apaa00436" },
+            metadata: { number: "APAA-436", title: "Prefix APAA-436" },
+          },
+          {
+            requested_identity: "AP-436",
+            reported_identity: "AP-436",
+            source: { adapter: "metatube", upstream: "JavBus", upstream_id: "ap00436" },
+            metadata: { number: "AP-436", title: "Exact AP-436", actors: ["Actor A"] },
+          },
+          {
+            requested_identity: "AP-436",
+            reported_identity: "AP-436",
+            source: { adapter: "metatube", upstream: "JAV321", upstream_id: "321-ap436" },
+            metadata: { number: "AP-436", title: "JAV321 AP-436" },
+          },
+        ],
+      },
+      {
+        adapter: "javdb",
+        duration: 90,
+        candidates: [
+          {
+            requested_identity: "AP-436",
+            reported_identity: "AP-436",
+            source: { adapter: "javdb", upstream: "JavDB", upstream_id: "jdb-436" },
+            metadata: { number: "AP-436", title: "JavDB AP-436" },
+          },
+        ],
+      },
+    ],
+  };
+
+  const candidates = extractMetadataCandidates(result, "ap-436");
+  assert.equal(candidates.length, 4);
+  assert.equal(candidates[0].reportedIdentity, "APAA-436");
+  assert.equal(candidates[0].exactMatch, false);
+  assert.equal(candidates[1].upstreamID, "ap00436");
+  assert.equal(candidates[1].exactMatch, true);
+  assert.equal(candidates[2].upstream, "JAV321");
+  assert.equal(candidates[3].adapter, "javdb");
 });

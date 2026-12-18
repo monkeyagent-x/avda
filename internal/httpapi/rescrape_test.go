@@ -458,3 +458,60 @@ func TestLibraryRescrapePreviewIdempotency(t *testing.T) {
 		}
 	}
 }
+
+func TestLibraryRescrapeSelectsChosenCandidate(t *testing.T) {
+	root := t.TempDir()
+	importDir := filepath.Join(root, "import")
+	libraryDir := filepath.Join(root, "library")
+	workDir := filepath.Join(libraryDir, "Actor", "IPX-535")
+	if err := os.MkdirAll(importDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(workDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workDir, "IPX-535.strm"), []byte("https://example.invalid/ipx535.m3u8\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	metaMux := http.NewServeMux()
+	metaMux.HandleFunc("POST /api/v1/metadata/lookup", func(w http.ResponseWriter, r *http.Request) {
+		first := metadata.Candidate{
+			RequestedIdentity: "IPX-535",
+			ReportedIdentity:  "IPX-535",
+			Source:            metadata.Source{Adapter: "metatube", Upstream: "JavBus", UpstreamID: "javbus-1"},
+			Metadata:          metadata.Metadata{Number: "IPX-535", Title: "JavBus Title"},
+		}
+		second := metadata.Candidate{
+			RequestedIdentity: "IPX-535",
+			ReportedIdentity:  "IPX-535",
+			Source:            metadata.Source{Adapter: "metatube", Upstream: "JAV321", UpstreamID: "jav321-2"},
+			Metadata:          metadata.Metadata{Number: "IPX-535", Title: "JAV321 Chosen Title"},
+		}
+		write(w, http.StatusOK, metadata.Result{
+			Metadata:   first.Metadata,
+			Provenance: map[string]metadata.Source{"title": first.Source},
+			Outcomes: []metadata.Outcome{{
+				Adapter:    "metatube",
+				Candidates: []metadata.Candidate{first, second},
+			}},
+		})
+	})
+
+	h := testServer(t, Options{
+		FileConfig: files.Config{ImportRoot: importDir, LibraryRoot: libraryDir, FileMode: 0644, DirMode: 0755},
+		AdminToken: "test-secret",
+		Metadata:   metaMux,
+	})
+
+	body := `{"root":"library","target_path":"Actor/IPX-535","number":"IPX-535","adapters":["metatube"],"metatube_upstream":"JAV321","selected_candidate":{"adapter":"metatube","upstream":"JAV321","upstream_id":"jav321-2","number":"IPX-535"}}`
+	op := rescrapeResponse(t, rescrapeHTTP(h, http.MethodPost, "/api/v1/operations/library-rescrape-preview", body, ""), http.StatusAccepted)
+	done := waitRescrape(t, h, op.ID)
+	var result libraryRescrapePreviewResult
+	if done.Status != "succeeded" || json.Unmarshal(done.Result, &result) != nil {
+		t.Fatalf("unexpected rescrape result: %s %s %s", done.Status, done.ErrorCode, done.Result)
+	}
+	if result.Metadata.Title != "JAV321 Chosen Title" || !strings.Contains(result.NFODiff.AfterContent, "JAV321 Chosen Title") {
+		t.Fatalf("expected chosen candidate title in metadata and NFO diff, got %+v", result.Metadata)
+	}
+}

@@ -3,7 +3,7 @@ import { request, requestBlob, type Adapter, type Operation, type OperationEvent
 import { AppIcon } from "./AppIcon";
 import CachedExternalImage from "./CachedExternalImage";
 import { MetadataSourceLink } from "./MetadataSourceLink";
-import { buildRescrapePreviewPayload, extractMetaTubeCandidates, rescrapeRecoveryLabel, resolveEnabledAdapters } from "./rescrapeHelpers";
+import { buildRescrapePreviewPayload, extractMetadataCandidates, rescrapeRecoveryLabel, resolveEnabledAdapters, type MetadataCandidateChoice, type SelectedCandidateRef } from "./rescrapeHelpers";
 import { Button, Checkbox, Input, Select } from "./ui";
 
 const defaultMetaTubeUpstreams = ["JavBus", "DMM", "FANZA", "JavDB", "Jav321", "MGStage"];
@@ -264,6 +264,8 @@ export function LibraryRescrapePanel({
   const [submitting, setSubmitting] = useState(false);
   const [applying, setApplying] = useState(false);
   const [error, setError] = useState("");
+  const [preservedCandidates, setPreservedCandidates] = useState<MetadataCandidateChoice[]>([]);
+  const [selectedCandidateKey, setSelectedCandidateKey] = useState("");
 
   useEffect(() => { setNumber(initialIdentity); }, [initialIdentity]);
 
@@ -306,18 +308,32 @@ export function LibraryRescrapePanel({
     setAdapters((current) => checked ? (current.includes(id) ? current : [...current, id]) : current.filter((item) => item !== id));
   };
 
-  const submitPreview = async (upstreamOverride?: string) => {
+  const submitPreview = async (options?: {
+    upstreamOverride?: string;
+    adaptersOverride?: Adapter[];
+    selectedCandidate?: SelectedCandidateRef;
+    selectedKey?: string;
+    keepPreserved?: boolean;
+  }) => {
     setError("");
     setApplyOp(null);
     setSubmitting(true);
+    if (!options?.keepPreserved) {
+      setPreservedCandidates([]);
+      setSelectedCandidateKey("");
+    } else if (options.selectedKey !== undefined) {
+      setSelectedCandidateKey(options.selectedKey);
+    }
     try {
+      const targetAdapters = options?.adaptersOverride ?? adapters;
       const { operation } = await request<{ operation: Operation }>("/operations/library-rescrape-preview", {
         method: "POST",
         body: JSON.stringify(buildRescrapePreviewPayload({
           targetPath,
           number,
-          adapters,
-          metaTubeUpstream: upstreamOverride !== undefined ? upstreamOverride : metaTubeUpstream,
+          adapters: targetAdapters,
+          metaTubeUpstream: options?.upstreamOverride !== undefined ? options.upstreamOverride : metaTubeUpstream,
+          selectedCandidate: options?.selectedCandidate,
           includeNFO,
           includePoster,
           includeCover,
@@ -338,10 +354,16 @@ export function LibraryRescrapePanel({
   };
 
   const plan = previewOp ? parseRescrapePlan(previewOp.result) : null;
-  const metaTubeCandidates = extractMetaTubeCandidates(plan);
+  const currentCandidates = extractMetadataCandidates(plan?.metadata_result, plan?.identity || number);
+  useEffect(() => {
+    if (currentCandidates.length > 1) {
+      setPreservedCandidates(currentCandidates);
+    }
+  }, [previewOp?.id, previewOp?.status, currentCandidates.length]);
+  const selectableCandidates = currentCandidates.length > 1 ? currentCandidates : preservedCandidates;
   const metaTubeUpstreamOptions = Array.from(new Set([
     ...defaultMetaTubeUpstreams,
-    ...metaTubeCandidates.map((item) => item.upstream),
+    ...selectableCandidates.filter((item) => item.adapter === "metatube" && item.upstream).map((item) => item.upstream),
     ...(metaTubeUpstream ? [metaTubeUpstream] : []),
   ]));
   const receipt = applyOp ? parseRescrapeReceipt(applyOp.result) : null;
@@ -462,7 +484,7 @@ export function LibraryRescrapePanel({
             {previewBusy ? "正在查询并生成差异预览…" : "重新查询并预览差异"}
           </Button>
           {(previewOp || applyOp) && (
-            <Button type="button" disabled={previewBusy || applyBusy} onClick={() => { setPreviewOp(null); setApplyOp(null); setError(""); }}>
+            <Button type="button" disabled={previewBusy || applyBusy} onClick={() => { setPreviewOp(null); setApplyOp(null); setError(""); setPreservedCandidates([]); setSelectedCandidateKey(""); }}>
               清除预览
             </Button>
           )}
@@ -474,23 +496,76 @@ export function LibraryRescrapePanel({
 
       {plan && (
         <div className="rescrape-preview-box">
-          {Boolean(plan.blockers?.length) && metaTubeCandidates.length > 1 && (
-            <div className="operation-result-note" role="status">
-              <p>MetaTube 返回了 {metaTubeCandidates.length} 个候选上游，自动合并已阻止。请选择一个 MetaTube 上游后重新生成预览：</p>
-              <div className="mt-2 flex flex-wrap gap-2">
-                {metaTubeCandidates.map((choice) => (
+          {selectableCandidates.length > 1 && (
+            <div className="operation-result-note" role="region" aria-label="选择元数据候选结果">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="m-0">
+                  {plan.blockers?.length
+                    ? `共检索到 ${selectableCandidates.length} 个候选结果，当前自动合并已阻止。请选择一个候选结果重新生成预览：`
+                    : `共检索到 ${selectableCandidates.length} 个候选结果，可选择其中一个用于预览并确认应用：`}
+                </p>
+                {selectedCandidateKey && (
                   <Button
-                    key={choice.upstream}
                     type="button"
                     disabled={previewBusy || applyBusy}
-                    onClick={() => {
-                      setMetaTubeUpstream(choice.upstream);
-                      void submitPreview(choice.upstream);
-                    }}
+                    onClick={() => void submitPreview()}
                   >
-                    使用 {choice.upstream}{choice.title ? ` · ${choice.title}` : ""}
+                    重新查询全部已选来源
                   </Button>
-                ))}
+                )}
+              </div>
+              <div className="mt-2 grid gap-2">
+                {selectableCandidates.map((choice) => {
+                  const sourceLabel = allAdapters.find((item) => item.id === choice.adapter)?.label || choice.adapter;
+                  const fullSource = choice.upstream && choice.upstream.toLowerCase() !== sourceLabel.toLowerCase()
+                    ? `${sourceLabel} · ${choice.upstream}`
+                    : sourceLabel;
+                  const isSelected = selectedCandidateKey === choice.key || (!selectedCandidateKey
+                    && plan.metadata_result?.provenance?.title?.adapter === choice.adapter
+                    && (!plan.metadata_result?.provenance?.title?.upstream || plan.metadata_result?.provenance?.title?.upstream === choice.upstream)
+                    && (!plan.metadata_result?.provenance?.title?.upstream_id || plan.metadata_result?.provenance?.title?.upstream_id === choice.upstreamID));
+                  return (
+                    <div key={choice.key} className="flex flex-wrap items-center justify-between gap-2 rounded border border-[#ded4d2] bg-white/80 px-3 py-2 text-sm">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <strong>{fullSource}</strong>
+                          <code>{choice.number || choice.reportedIdentity || "未知番号"}</code>
+                          {!choice.exactMatch && <span className="text-xs text-[#9b3d2b]">（番号不完全一致）</span>}
+                          {isSelected && <span className="text-xs font-medium text-[#2f6b47]">当前预览</span>}
+                        </div>
+                        {choice.title && <div className="truncate text-xs text-[#3f3836]">{choice.title}</div>}
+                        {(choice.releaseDate || choice.actors.length > 0) && (
+                          <div className="text-xs text-[#6f6663]">
+                            {[choice.releaseDate, choice.actors.slice(0, 4).join("、")].filter(Boolean).join(" · ")}
+                          </div>
+                        )}
+                      </div>
+                      <Button
+                        type="button"
+                        disabled={previewBusy || applyBusy}
+                        onClick={() => {
+                          if (choice.adapter === "metatube" && choice.upstream) {
+                            setMetaTubeUpstream(choice.upstream);
+                          }
+                          void submitPreview({
+                            adaptersOverride: [choice.adapter],
+                            upstreamOverride: choice.adapter === "metatube" ? choice.upstream : "",
+                            selectedCandidate: {
+                              adapter: choice.adapter,
+                              ...(choice.upstream ? { upstream: choice.upstream } : {}),
+                              ...(choice.upstreamID ? { upstream_id: choice.upstreamID } : {}),
+                              ...(choice.number ? { number: choice.number } : {}),
+                            },
+                            selectedKey: choice.key,
+                            keepPreserved: true,
+                          });
+                        }}
+                      >
+                        {isSelected ? "重新预览此候选" : "使用此候选预览"}
+                      </Button>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
