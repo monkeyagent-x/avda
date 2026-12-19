@@ -23,6 +23,8 @@ func TestJavDBAppTokenEndpointsAndClear(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
+		case "/api/v2/devices":
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": 1, "data": map[string]any{"device_id": "dev-1", "device_secret": "sec-1"}})
 		case "/api/v1/users":
 			if got := r.Header.Get("Authorization"); got != "Bearer app-jwt-1" {
 				_ = json.NewEncoder(w).Encode(map[string]any{"success": 0, "action": "Unauthorized", "message": "bad token"})

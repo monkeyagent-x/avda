@@ -15,6 +15,12 @@ import (
 	"time"
 
 	javdbsdk "github.com/FlanChanXwO/javdb-cli/sdk"
+	sdkapierror "github.com/FlanChanXwO/javdb-cli/sdk/apierror"
+	sdkauth "github.com/FlanChanXwO/javdb-cli/sdk/auth"
+	sdkentity "github.com/FlanChanXwO/javdb-cli/sdk/entity"
+	sdkjavdb "github.com/FlanChanXwO/javdb-cli/sdk/javdb"
+	sdklist "github.com/FlanChanXwO/javdb-cli/sdk/list"
+	sdkmovie "github.com/FlanChanXwO/javdb-cli/sdk/movie"
 )
 
 const (
@@ -88,17 +94,17 @@ type AppMovieDetail struct {
 
 type appSDKClient interface {
 	CheckAuth(ctx context.Context) error
-	FetchLoginCaptcha(ctx context.Context) (javdbsdk.LoginCaptcha, error)
+	FetchCaptcha(ctx context.Context) (sdkauth.LoginCaptcha, error)
 	Login(ctx context.Context, username, password string) (string, error)
 	LoginWithCaptcha(ctx context.Context, username, password, captchaKey, answer string) (string, error)
-	Search(ctx context.Context, keyword string, opt javdbsdk.SearchOptions) (javdbsdk.SearchResult, error)
-	MovieDetail(ctx context.Context, movieID string) (map[string]any, error)
-	AllEntityMovies(ctx context.Context, kind, entityID string, opt javdbsdk.EntityMoviesOptions, maxPages int) ([]map[string]any, error)
-	MyLists(ctx context.Context, page, limit int, sortBy string) (javdbsdk.SearchResult, error)
-	SimpleLists(ctx context.Context, movieID string) ([]javdbsdk.SimpleList, error)
-	AddToList(ctx context.Context, listID, movieID string) error
-	RemoveFromList(ctx context.Context, listID, movieID string) error
-	Collected(ctx context.Context, kind string) ([]map[string]any, error)
+	Search(ctx context.Context, query sdkjavdb.SearchQuery) (sdkjavdb.SearchResult, error)
+	GetMovie(ctx context.Context, movieID string) (sdkmovie.Movie, error)
+	AllEntityMovies(ctx context.Context, kind, entityID string, opt sdkjavdb.EntityMoviesQuery, maxPages int) ([]sdkmovie.Movie, error)
+	ListMyLists(ctx context.Context, page, limit int, sortBy string) (sdklist.Page, error)
+	ListMovieMemberships(ctx context.Context, movieID string) ([]sdklist.Membership, error)
+	AddMovieToList(ctx context.Context, listID, movieID string) error
+	RemoveMovieFromList(ctx context.Context, listID, movieID string) error
+	AllCollected(ctx context.Context, kind string) ([]sdkentity.Entity, error)
 }
 
 type realAppSDKClient struct {
@@ -106,8 +112,8 @@ type realAppSDKClient struct {
 }
 
 func (r *realAppSDKClient) CheckAuth(ctx context.Context) error { return r.client.CheckAuth(ctx) }
-func (r *realAppSDKClient) FetchLoginCaptcha(ctx context.Context) (javdbsdk.LoginCaptcha, error) {
-	return r.client.FetchLoginCaptcha(ctx)
+func (r *realAppSDKClient) FetchCaptcha(ctx context.Context) (sdkauth.LoginCaptcha, error) {
+	return r.client.FetchCaptcha(ctx)
 }
 func (r *realAppSDKClient) Login(ctx context.Context, username, password string) (string, error) {
 	return r.client.Login(ctx, username, password)
@@ -115,29 +121,29 @@ func (r *realAppSDKClient) Login(ctx context.Context, username, password string)
 func (r *realAppSDKClient) LoginWithCaptcha(ctx context.Context, username, password, captchaKey, answer string) (string, error) {
 	return r.client.LoginWithCaptcha(ctx, username, password, captchaKey, answer)
 }
-func (r *realAppSDKClient) Search(ctx context.Context, keyword string, opt javdbsdk.SearchOptions) (javdbsdk.SearchResult, error) {
-	return r.client.Search(ctx, keyword, opt)
+func (r *realAppSDKClient) Search(ctx context.Context, query sdkjavdb.SearchQuery) (sdkjavdb.SearchResult, error) {
+	return r.client.Search(ctx, query)
 }
-func (r *realAppSDKClient) MovieDetail(ctx context.Context, movieID string) (map[string]any, error) {
-	return r.client.MovieDetail(ctx, movieID)
+func (r *realAppSDKClient) GetMovie(ctx context.Context, movieID string) (sdkmovie.Movie, error) {
+	return r.client.GetMovie(ctx, movieID)
 }
-func (r *realAppSDKClient) AllEntityMovies(ctx context.Context, kind, entityID string, opt javdbsdk.EntityMoviesOptions, maxPages int) ([]map[string]any, error) {
+func (r *realAppSDKClient) AllEntityMovies(ctx context.Context, kind, entityID string, opt sdkjavdb.EntityMoviesQuery, maxPages int) ([]sdkmovie.Movie, error) {
 	return r.client.AllEntityMovies(ctx, kind, entityID, opt, maxPages)
 }
-func (r *realAppSDKClient) MyLists(ctx context.Context, page, limit int, sortBy string) (javdbsdk.SearchResult, error) {
-	return r.client.MyLists(ctx, page, limit, sortBy)
+func (r *realAppSDKClient) ListMyLists(ctx context.Context, page, limit int, sortBy string) (sdklist.Page, error) {
+	return r.client.ListMyLists(ctx, page, limit, sortBy)
 }
-func (r *realAppSDKClient) SimpleLists(ctx context.Context, movieID string) ([]javdbsdk.SimpleList, error) {
-	return r.client.SimpleLists(ctx, movieID)
+func (r *realAppSDKClient) ListMovieMemberships(ctx context.Context, movieID string) ([]sdklist.Membership, error) {
+	return r.client.ListMovieMemberships(ctx, movieID)
 }
-func (r *realAppSDKClient) AddToList(ctx context.Context, listID, movieID string) error {
-	return r.client.AddToList(ctx, listID, movieID)
+func (r *realAppSDKClient) AddMovieToList(ctx context.Context, listID, movieID string) error {
+	return r.client.AddMovieToList(ctx, listID, movieID)
 }
-func (r *realAppSDKClient) RemoveFromList(ctx context.Context, listID, movieID string) error {
-	return r.client.RemoveFromList(ctx, listID, movieID)
+func (r *realAppSDKClient) RemoveMovieFromList(ctx context.Context, listID, movieID string) error {
+	return r.client.RemoveMovieFromList(ctx, listID, movieID)
 }
-func (r *realAppSDKClient) Collected(ctx context.Context, kind string) ([]map[string]any, error) {
-	return r.client.Collected(ctx, kind)
+func (r *realAppSDKClient) AllCollected(ctx context.Context, kind string) ([]sdkentity.Entity, error) {
+	return r.client.AllCollected(ctx, kind)
 }
 
 func defaultAppFactory(host, token string) (appSDKClient, error) {
@@ -147,7 +153,7 @@ func defaultAppFactory(host, token string) (appSDKClient, error) {
 	}
 	opts := []javdbsdk.Option{
 		javdbsdk.WithHost(h),
-		javdbsdk.WithLang("zh-TW"),
+		javdbsdk.WithLanguage("zh-TW"),
 		javdbsdk.WithTimeout(defaultCheckTimeout),
 	}
 	if token != "" {
@@ -324,7 +330,7 @@ func (m *SessionManager) FetchAppCaptcha(ctx context.Context, host string) (AppC
 	if err != nil {
 		return AppCaptcha{}, err
 	}
-	challenge, err := client.FetchLoginCaptcha(ctx)
+	challenge, err := client.FetchCaptcha(ctx)
 	if err != nil {
 		return AppCaptcha{}, err
 	}
@@ -467,9 +473,28 @@ func (m *SessionManager) LookupAppMovieDetail(ctx context.Context, videoID strin
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	raw, err := client.MovieDetail(ctx, videoID)
+	movie, err := client.GetMovie(ctx, videoID)
 	if err != nil {
 		return AppMovieDetail{}, mapAppPageError(ctx, err)
+	}
+	raw := movie.Fields
+	if raw == nil {
+		raw = map[string]any{}
+	}
+	if appString(raw["title"]) == "" && movie.Title != "" {
+		raw["title"] = movie.Title
+	}
+	if appString(raw["release_date"]) == "" && movie.ReleaseDate != "" {
+		raw["release_date"] = movie.ReleaseDate
+	}
+	if appString(raw["cover_url"]) == "" && movie.ThumbnailURL != "" {
+		raw["cover_url"] = movie.ThumbnailURL
+	}
+	if appString(raw["preview_video_url"]) == "" && movie.PreviewVideoURL != "" {
+		raw["preview_video_url"] = movie.PreviewVideoURL
+	}
+	if appInt(raw["duration"]) == 0 && movie.DurationMinutes != nil && *movie.DurationMinutes > 0 {
+		raw["duration"] = int(*movie.DurationMinutes)
 	}
 	return parseAppMovieDetail(raw)
 }
@@ -529,25 +554,37 @@ func parseAppMovieDetail(raw map[string]any) (AppMovieDetail, error) {
 	return d, nil
 }
 
-func searchApp(ctx context.Context, client appSDKClient, query, filter string) SearchPage {
-	opt := javdbsdk.SearchOptions{Zone: "all", Page: 1, Limit: maxSearchResults}
-	if filter == "prefix" {
-		opt.Type = "movie"
+func decodeSearchSlice(res sdkjavdb.SearchResult, key string) []map[string]any {
+	raw, ok := res.Data[key]
+	if !ok || len(raw) == 0 {
+		return nil
 	}
-	res, err := client.Search(ctx, query, opt)
+	var items []map[string]any
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil
+	}
+	return items
+}
+
+func searchApp(ctx context.Context, client appSDKClient, query, filter string) SearchPage {
+	opt := sdkjavdb.SearchQuery{Keyword: query, Zone: sdkjavdb.ZoneAll, Page: 1, Limit: maxSearchResults}
+	if filter == "prefix" {
+		opt.Dimension = "movie"
+	}
+	res, err := client.Search(ctx, opt)
 	if err != nil {
 		return SearchPage{Status: classifyAppError(ctx, err), Error: "JavDB 搜索请求失败"}
 	}
-	items := appMoviesToHits(res.Movies())
+	items := appMoviesToHits(decodeSearchSlice(res, "movies"))
 	return SearchPage{Status: StatusAuthenticated, Items: items}
 }
 
 func searchActorsApp(ctx context.Context, client appSDKClient, query string) SearchPage {
-	res, err := client.Search(ctx, query, javdbsdk.SearchOptions{Type: "actor", Zone: "all", Page: 1, Limit: maxSearchResults})
+	res, err := client.Search(ctx, sdkjavdb.SearchQuery{Keyword: query, Dimension: "actor", Zone: sdkjavdb.ZoneAll, Page: 1, Limit: maxSearchResults})
 	if err != nil {
 		return SearchPage{Status: classifyAppError(ctx, err), Error: "JavDB 演员搜索失败"}
 	}
-	rawActors := res.Named("actors")
+	rawActors := decodeSearchSlice(res, "actors")
 	actors := make([]ActorHit, 0, len(rawActors))
 	for _, item := range rawActors {
 		id := strings.TrimSpace(appString(item["id"]))
@@ -567,8 +604,8 @@ func searchActorsApp(ctx context.Context, client appSDKClient, query string) Sea
 const maxActorFilmographyPages = 100
 
 func actorFilmographyApp(ctx context.Context, client appSDKClient, actorID, actorName string) (ActorFilmography, error) {
-	movies, err := client.AllEntityMovies(ctx, "actor", actorID, javdbsdk.EntityMoviesOptions{
-		Zone:  "censored",
+	movies, err := client.AllEntityMovies(ctx, "actor", actorID, sdkjavdb.EntityMoviesQuery{
+		Zone:  sdkjavdb.ZoneCensored,
 		Sort:  "release",
 		Order: "desc",
 		Limit: 50,
@@ -576,10 +613,33 @@ func actorFilmographyApp(ctx context.Context, client appSDKClient, actorID, acto
 	if err != nil {
 		return ActorFilmography{}, mapAppPageError(ctx, err)
 	}
+	rawMovies := make([]map[string]any, 0, len(movies))
+	for _, m := range movies {
+		entry := m.Fields
+		if entry == nil {
+			entry = map[string]any{}
+		}
+		if appString(entry["id"]) == "" && m.ID != "" {
+			entry["id"] = m.ID
+		}
+		if appString(entry["number"]) == "" && m.Number != "" {
+			entry["number"] = m.Number
+		}
+		if appString(entry["title"]) == "" && m.Title != "" {
+			entry["title"] = m.Title
+		}
+		if appString(entry["release_date"]) == "" && m.ReleaseDate != "" {
+			entry["release_date"] = m.ReleaseDate
+		}
+		if appString(entry["thumb_url"]) == "" && m.ThumbnailURL != "" {
+			entry["thumb_url"] = m.ThumbnailURL
+		}
+		rawMovies = append(rawMovies, entry)
+	}
 	return ActorFilmography{
 		ActorID: actorID,
 		Actor:   strings.TrimSpace(actorName),
-		Items:   appMoviesToHits(movies),
+		Items:   appMoviesToHits(rawMovies),
 	}, nil
 }
 
@@ -587,18 +647,17 @@ func userListsApp(ctx context.Context, client appSDKClient) UserListsResult {
 	var out []UserList
 	seen := make(map[string]struct{})
 	for page := 1; ; page++ {
-		res, err := client.MyLists(ctx, page, 100, "created")
+		res, err := client.ListMyLists(ctx, page, 100, "created")
 		if err != nil {
 			return UserListsResult{Status: classifyAppError(ctx, err)}
 		}
-		raw := res.Named("lists")
-		if len(raw) == 0 {
+		if len(res.Items) == 0 {
 			break
 		}
 		added := 0
-		for _, item := range raw {
-			id := strings.TrimSpace(appString(item["id"]))
-			name := cleanListName(appString(item["name"]))
+		for _, item := range res.Items {
+			id := strings.TrimSpace(item.ID)
+			name := cleanListName(item.Name)
 			if !validListID(id) || name == "" {
 				continue
 			}
@@ -617,13 +676,13 @@ func userListsApp(ctx context.Context, client appSDKClient) UserListsResult {
 }
 
 func simpleListsApp(ctx context.Context, client appSDKClient, videoID VideoID) SimpleListsResult {
-	raw, err := client.SimpleLists(ctx, string(videoID))
+	raw, err := client.ListMovieMemberships(ctx, string(videoID))
 	if err != nil {
 		return SimpleListsResult{Status: classifyAppError(ctx, err)}
 	}
 	lists := make([]SimpleList, 0, len(raw))
 	for _, item := range raw {
-		id := strings.TrimSpace(item.ID)
+		id := strings.TrimSpace(item.ListID)
 		name := cleanListName(item.Name)
 		if !validListID(id) || name == "" {
 			continue
@@ -657,7 +716,7 @@ func addToListApp(ctx context.Context, client appSDKClient, videoID VideoID, lis
 	if err := ctx.Err(); err != nil {
 		return AddResult{Status: statusForContextError(err), Outcome: AddNotAttempted}
 	}
-	err := client.AddToList(ctx, listID, string(videoID))
+	err := client.AddMovieToList(ctx, listID, string(videoID))
 	if ctx.Err() != nil {
 		return AddResult{Status: statusForContextError(ctx.Err()), Outcome: AddUncertain, Attempted: true}
 	}
@@ -689,7 +748,7 @@ func removeFromListApp(ctx context.Context, client appSDKClient, videoID VideoID
 	if err := ctx.Err(); err != nil {
 		return RemoveResult{Status: statusForContextError(err), Outcome: RemoveNotAttempted}
 	}
-	err := client.RemoveFromList(ctx, listID, string(videoID))
+	err := client.RemoveMovieFromList(ctx, listID, string(videoID))
 	if ctx.Err() != nil {
 		return RemoveResult{Status: statusForContextError(ctx.Err()), Outcome: RemoveUncertain, Attempted: true}
 	}
@@ -707,14 +766,14 @@ func removeFromListApp(ctx context.Context, client appSDKClient, videoID VideoID
 }
 
 func collectedApp(ctx context.Context, client appSDKClient, key string) ([]collectionItem, error) {
-	raw, err := client.Collected(ctx, key)
+	raw, err := client.AllCollected(ctx, key)
 	if err != nil {
 		return nil, mapAppPageError(ctx, err)
 	}
 	items := make([]collectionItem, 0, len(raw))
 	for _, entry := range raw {
-		id := strings.TrimSpace(appString(entry["id"]))
-		name := cleanCollectionName(appString(entry["name"]))
+		id := strings.TrimSpace(entry.ID)
+		name := cleanCollectionName(entry.Name)
 		if id == "" || name == "" {
 			continue
 		}
@@ -759,7 +818,7 @@ func classifyAppError(ctx context.Context, err error) CheckStatus {
 	if err == nil {
 		return StatusAuthenticated
 	}
-	var authReq *javdbsdk.AuthRequired
+	var authReq *sdkapierror.AuthRequired
 	if errors.As(err, &authReq) {
 		return StatusUnauthenticated
 	}

@@ -24,6 +24,8 @@ func setupActorWorksTestServer(t *testing.T, searchHandler func(query string) []
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
+		case "/api/v2/devices":
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": 1, "data": map[string]any{"device_id": "dev-1", "device_secret": "sec-1"}})
 		case "/api/v1/users":
 			_ = json.NewEncoder(w).Encode(map[string]any{"success": 1, "data": map[string]any{"id": 1, "username": "tester"}})
 		case "/api/v2/search":

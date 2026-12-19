@@ -3,7 +3,7 @@ module avda
 go 1.27.3
 
 require (
-	github.com/FlanChanXwO/javdb-cli v0.8.7-0.20261211055350-2ffca5888b02
+	github.com/FlanChanXwO/javdb-cli v0.9.1
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	golang.org/x/crypto v0.58.0
 	golang.org/x/image v0.32.0

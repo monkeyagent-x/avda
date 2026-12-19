@@ -17,7 +17,14 @@ const javdbVideoListsURL = "/api/v1/integrations/javdb/video-lists"
 
 func newAppSessionManagerForTest(t *testing.T, handler http.HandlerFunc) *javdb.SessionManager {
 	t.Helper()
-	upstream := httptest.NewServer(handler)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v2/devices" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": 1, "data": map[string]any{"device_id": "dev-1", "device_secret": "sec-1"}})
+			return
+		}
+		handler(w, r)
+	}))
 	t.Cleanup(upstream.Close)
 
 	manager, err := javdb.NewSessionManager(time.Second)
