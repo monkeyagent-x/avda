@@ -163,7 +163,7 @@ func TestPropertyUnknownVariantAndConfirmedSidecars(t *testing.T) {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"SNOS-315-U.mp4", "SNOS-315-CD2.mp4", "loose.zh.srt"} {
+	for _, name := range []string{"SNOS-315-CUSTOM.mp4", "SNOS-315-CD2.mp4", "loose.zh.srt"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("data"), 0644); err != nil {
 			t.Fatal(err)
 		}
@@ -171,9 +171,9 @@ func TestPropertyUnknownVariantAndConfirmedSidecars(t *testing.T) {
 	cfg := Config{ImportRoot: importRoot, LibraryRoot: libraryRoot}
 	ctx := context.Background()
 
-	// Preserve vs drop unknown suffix (-U).
+	// Preserve vs drop unknown suffix (-CUSTOM).
 	preservePlan, err := Build(ctx, cfg, Request{
-		SourcePath:           "batch/SNOS-315-U.mp4",
+		SourcePath:           "batch/SNOS-315-CUSTOM.mp4",
 		Identity:             "SNOS-315",
 		DirectoryLayout:      "identity",
 		UnknownVariantAction: "preserve",
@@ -182,7 +182,7 @@ func TestPropertyUnknownVariantAndConfirmedSidecars(t *testing.T) {
 		t.Fatalf("preserve build failed: %v", err)
 	}
 	dropPlan, err := Build(ctx, cfg, Request{
-		SourcePath:           "batch/SNOS-315-U.mp4",
+		SourcePath:           "batch/SNOS-315-CUSTOM.mp4",
 		Identity:             "SNOS-315",
 		DirectoryLayout:      "identity",
 		UnknownVariantAction: "drop",
@@ -198,11 +198,11 @@ func TestPropertyUnknownVariantAndConfirmedSidecars(t *testing.T) {
 		}
 		return ""
 	}
-	if target := findVideoTarget(preservePlan); !strings.Contains(target, "-U") {
-		t.Fatalf("preserve plan did not retain -U suffix: %+v", preservePlan.Entries)
+	if target := findVideoTarget(preservePlan); !strings.Contains(target, "-CUSTOM") {
+		t.Fatalf("preserve plan did not retain -CUSTOM suffix: %+v", preservePlan.Entries)
 	}
-	if target := findVideoTarget(dropPlan); target == "" || strings.Contains(target, "-U") {
-		t.Fatalf("drop plan did not remove -U suffix: %+v", dropPlan.Entries)
+	if target := findVideoTarget(dropPlan); target == "" || strings.Contains(target, "-CUSTOM") {
+		t.Fatalf("drop plan did not remove -CUSTOM suffix: %+v", dropPlan.Entries)
 	}
 
 	// Conflicting manual sidecar ownership must always block the plan.

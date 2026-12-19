@@ -17,15 +17,89 @@ type MediaIdentity struct {
 }
 
 var (
+	domainPrefixPattern     = regexp.MustCompile(`^[A-Z0-9.-]+\.[A-Z]{2,}@[ ._@-]*`)
+	bracketPrefixPattern    = regexp.MustCompile(`^(?:\[[^\]]+\]|\([^\)]+\)|【[^】]+】)[ ._@-]*`)
 	fc2IdentityPattern      = regexp.MustCompile(`(?i)^FC2[-_ ]?PPV[-_ ]?([0-9]{5,})(.*)$`)
 	standardIdentityPattern = regexp.MustCompile(`(?i)^([a-z0-9]{2,10})[-_. ]+([0-9]{2,6})(.*)$`)
+	unanchoredCodePattern   = regexp.MustCompile(`(?i)[A-Z0-9]{2,10}-[0-9]{2,6}`)
+	compactCodePattern      = regexp.MustCompile(`(?i)^([A-Z]{2,6})([0-9]{3,5})$`)
 	partVariantPattern      = regexp.MustCompile(`(?i)(?:[_ .-]+(?:CD|DISC|PART|PT)[ _.-]*0*([1-9][0-9]*)|\(0*([1-9][0-9]*)\))$`)
 	qualityVariantPattern   = regexp.MustCompile(`(?i)(?:[ ._-]+(2160P|1080P|720P|480P|4K|8K|HD|FHD|H\.?265|H\.?264|HEVC|AVC|X264|X265|REMUX|BLURAY|WEB[-_ ]?DL|WEB))$`)
+	releaseVariantPattern   = regexp.MustCompile(`(?i)(?:[ ._-]+(LTX|UC|U|UNCENSORED|LEAKED|LEAK|CRACK|AI|CH|C)|[ ._-]*(中文字幕|無碼|无码))$`)
 	tmaCompactPattern       = regexp.MustCompile(`(?i)^(T[0-9]{1,2})([0-9]{3})$`)
 	tmaDigitPattern         = regexp.MustCompile(`(?i)^([0-9]{2}ID)([0-9]{3})$`)
 	caribbeanPattern        = regexp.MustCompile(`(?i)^CARIBBEANCOM[-_ ]([0-9]{6})[-_ ]([0-9]{3})$`)
 	noCodePattern           = regexp.MustCompile(`(?i)^(N[0-9]{4}|RB[0-9]{3}|LB[0-9]{4}|SR[0-9]{3}|HEYZO[-_ ]?[0-9]{3,5}|MKD[-_ ]?S[0-9]{1,4}|S2M(?:BD)?[-_ ]?[0-9]{2,4}|[0-9]{4}GIRL[-_ ]?[0-9]{4,6})$`)
 )
+
+func knownVariantLabel(token string) string {
+	switch strings.ToUpper(strings.TrimSpace(token)) {
+	case "C", "CH":
+		return "字幕版 " + strings.ToUpper(strings.TrimSpace(token))
+	case "LTX":
+		return "LTX"
+	case "U", "UNCENSORED", "無碼", "无码":
+		return "无码版 " + strings.ToUpper(strings.TrimSpace(token))
+	case "UC":
+		return "无码中字 UC"
+	case "LEAK", "LEAKED":
+		return "流出版 " + strings.ToUpper(strings.TrimSpace(token))
+	case "CRACK":
+		return "破解版 CRACK"
+	case "AI":
+		return "AI 版本"
+	case "中文字幕":
+		return "中文字幕"
+	default:
+		return strings.ToUpper(strings.TrimSpace(token))
+	}
+}
+
+func stripLeadingNoise(value string) string {
+	working := strings.TrimSpace(value)
+	for {
+		trimmed := working
+		trimmed = domainPrefixPattern.ReplaceAllString(trimmed, "")
+		trimmed = bracketPrefixPattern.ReplaceAllString(trimmed, "")
+		trimmed = strings.TrimSpace(trimmed)
+		if trimmed == working {
+			break
+		}
+		working = trimmed
+	}
+	return strings.TrimPrefix(working, "[")
+}
+
+func isASCIIAlphaNum(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+}
+
+func extractUniqueCatalogCode(value string) string {
+	indices := unanchoredCodePattern.FindAllStringIndex(value, -1)
+	unique := make(map[string]struct{}, 2)
+	for _, span := range indices {
+		start, end := span[0], span[1]
+		if start > 0 && isASCIIAlphaNum(value[start-1]) {
+			continue
+		}
+		if end < len(value) && isASCIIAlphaNum(value[end]) {
+			continue
+		}
+		code := strings.ToUpper(value[start:end])
+		prefix := strings.SplitN(code, "-", 2)[0]
+		if !strings.ContainsAny(prefix, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
+			continue
+		}
+		unique[code] = struct{}{}
+		if len(unique) > 1 {
+			return ""
+		}
+	}
+	for code := range unique {
+		return code
+	}
+	return ""
+}
 
 // ParseMediaIdentity separates a recognizable work number from common file
 // variants. It intentionally returns no number when the filename is ambiguous.
@@ -35,9 +109,7 @@ func ParseMediaIdentity(filename string) MediaIdentity {
 
 func parseMediaIdentity(filename string, keepPartSuffix bool) MediaIdentity {
 	stem := strings.TrimSuffix(filepath.Base(filename), filepath.Ext(filename))
-	upper := strings.ToUpper(strings.TrimSpace(stem))
-	upper = strings.TrimPrefix(upper, "[")
-	upper = regexp.MustCompile(`^[A-Z0-9.-]+\.[A-Z]{2,}@`).ReplaceAllString(upper, "")
+	upper := stripLeadingNoise(strings.ToUpper(strings.TrimSpace(stem)))
 	variants := make([]string, 0, 3)
 	knownSuffix := ""
 	unknownSuffix := ""
@@ -61,16 +133,17 @@ func parseMediaIdentity(filename string, keepPartSuffix bool) MediaIdentity {
 			working = strings.TrimSpace(working[:len(working)-len(match[0])])
 			continue
 		}
-		break
-	}
-	if strings.HasSuffix(working, "-CH") || strings.HasSuffix(working, "_CH") || strings.HasSuffix(working, "-C") || strings.HasSuffix(working, "_C") {
-		marker := "C"
-		if strings.HasSuffix(working, "-CH") || strings.HasSuffix(working, "_CH") {
-			marker = "CH"
+		if match := releaseVariantPattern.FindStringSubmatch(working); len(match) > 0 {
+			token := match[1]
+			if token == "" {
+				token = match[2]
+			}
+			variants = append(variants, knownVariantLabel(token))
+			knownSuffix = match[0] + knownSuffix
+			working = strings.TrimSpace(working[:len(working)-len(match[0])])
+			continue
 		}
-		variants = append(variants, "字幕版 "+marker)
-		knownSuffix = working[len(working)-len(marker)-1:] + knownSuffix
-		working = strings.TrimSpace(working[:len(working)-len(marker)-1])
+		break
 	}
 	number := ""
 	if match := fc2IdentityPattern.FindStringSubmatch(working); len(match) > 1 {
@@ -91,12 +164,20 @@ func parseMediaIdentity(filename string, keepPartSuffix bool) MediaIdentity {
 	} else if strings.HasPrefix(working, "CARIBBEANCOM") {
 		// Avoid accepting a valid-looking prefix from a known conflicting vendor form.
 	} else if match := standardIdentityPattern.FindStringSubmatch(working); len(match) > 2 {
-		number = strings.ToUpper(match[1]) + "-" + match[2]
-		suffix := strings.Trim(match[3], "-_. ")
-		if suffix != "" {
-			unknownSuffix = suffix
-			variants = append(variants, "待核对尾缀 "+suffix)
+		prefix := strings.ToUpper(match[1])
+		if strings.ContainsAny(prefix, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
+			number = prefix + "-" + match[2]
+			suffix := strings.Trim(match[3], "-_. ")
+			if suffix != "" {
+				unknownSuffix = suffix
+				variants = append(variants, "待核对尾缀 "+suffix)
+			}
 		}
+	} else if match := compactCodePattern.FindStringSubmatch(working); len(match) > 2 {
+		number = strings.ToUpper(match[1]) + "-" + match[2]
+	}
+	if number == "" && !strings.HasPrefix(working, "CARIBBEANCOM") {
+		number = extractUniqueCatalogCode(working)
 	}
 	confidence := "none"
 	if number != "" {

@@ -26,15 +26,15 @@ func TestIsolatedMediaWorkflowAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, content := range map[string]string{
-		"video-a.mp4":    "fixture-a",
-		"video-b.mp4":    "fixture-b",
-		"SNOS-315-U.mkv": "variant fixture",
-		"ABCD-999.mp4":   "wrong identity fixture",
-		"video-a.zh.srt": "subtitle a",
-		"loose.zh.srt":   "subtitle b",
-		"details.nfo":    "<movie><title>Fixture title</title></movie>",
-		"broken.nfo":     "<movie><title>broken",
-		"conflict.nfo":   "<movie><num>ABCD-999</num></movie>",
+		"video-a.mp4":         "fixture-a",
+		"video-b.mp4":         "fixture-b",
+		"SNOS-315-CUSTOM.mkv": "variant fixture",
+		"ABCD-999.mp4":        "wrong identity fixture",
+		"video-a.zh.srt":      "subtitle a",
+		"loose.zh.srt":        "subtitle b",
+		"details.nfo":         "<movie><title>Fixture title</title></movie>",
+		"broken.nfo":          "<movie><title>broken",
+		"conflict.nfo":        "<movie><num>ABCD-999</num></movie>",
 	} {
 		if err := os.WriteFile(filepath.Join(workDir, name), []byte(content), 0644); err != nil {
 			t.Fatal(err)
@@ -200,7 +200,7 @@ func TestIsolatedMediaWorkflowAcceptance(t *testing.T) {
 	if !containsAcceptanceMessage(plan.Warnings, "待核后缀") {
 		t.Fatalf("unknown suffix should be preserved with a review warning: %v", plan.Warnings)
 	}
-	for _, name := range []string{"video-a.mp4", "video-b.mp4", "SNOS-315-U.mkv", "ABCD-999.mp4", "loose.zh.srt", "details.nfo", "remote.strm", "invalid.strm", "large.strm"} {
+	for _, name := range []string{"video-a.mp4", "video-b.mp4", "SNOS-315-CUSTOM.mkv", "ABCD-999.mp4", "loose.zh.srt", "details.nfo", "remote.strm", "invalid.strm", "large.strm"} {
 		if _, err := os.Stat(filepath.Join(workDir, name)); err != nil {
 			t.Fatalf("preview modified source fixture %s: %v", name, err)
 		}

@@ -96,23 +96,22 @@ func IsVideoPath(value string) bool {
 	return ok
 }
 
-var javNumberPattern = regexp.MustCompile(`(?i)(^|[^A-Z0-9])([A-Z0-9]{2,10}-[0-9]{2,6})(?:$|[^A-Z0-9])`)
+var javNumberPattern = regexp.MustCompile(`(?i)[A-Z0-9]{2,10}-[0-9]{2,6}`)
 
 // ExtractJAVNumberFromPath returns a catalog number only when the basename
-// contains exactly one distinct recognizable code.
+// (or, if the basename has none, its direct parent directory) contains exactly
+// one distinct recognizable code with a letter-bearing prefix.
 func ExtractJAVNumberFromPath(relativePath string) string {
-	base := filepath.Base(filepath.FromSlash(relativePath))
-	matches := javNumberPattern.FindAllStringSubmatch(base, -1)
-	if len(matches) == 0 {
+	clean := filepath.FromSlash(relativePath)
+	base := filepath.Base(clean)
+	if code := extractJAVNumber(base); code != "" {
+		return code
+	}
+	parent := filepath.Base(filepath.Dir(clean))
+	if parent == "" || parent == "." || parent == string(filepath.Separator) {
 		return ""
 	}
-	code := strings.ToUpper(matches[0][2])
-	for _, match := range matches[1:] {
-		if strings.ToUpper(match[2]) != code {
-			return ""
-		}
-	}
-	return code
+	return extractJAVNumber(parent)
 }
 
 // Scan walks the configured root without changing files. prior is keyed by
@@ -389,12 +388,23 @@ func displayPath(path string) string {
 	return filepath.ToSlash(path)
 }
 
+func isASCIIAlphaNum(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+}
+
 func extractJAVNumber(filename string) string {
 	base := strings.TrimSuffix(filename, filepath.Ext(filename))
-	matches := javNumberPattern.FindAllStringSubmatch(base, -1)
+	indices := javNumberPattern.FindAllStringIndex(base, -1)
 	unique := make(map[string]struct{})
-	for _, match := range matches {
-		code := strings.ToUpper(match[2])
+	for _, span := range indices {
+		start, end := span[0], span[1]
+		if start > 0 && isASCIIAlphaNum(base[start-1]) {
+			continue
+		}
+		if end < len(base) && isASCIIAlphaNum(base[end]) {
+			continue
+		}
+		code := strings.ToUpper(base[start:end])
 		prefix := strings.SplitN(code, "-", 2)[0]
 		if !strings.ContainsAny(prefix, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
 			continue

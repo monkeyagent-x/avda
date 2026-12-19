@@ -212,6 +212,7 @@ func TestExtractJAVNumberLeavesAmbiguousNamesEmpty(t *testing.T) {
 		{name: "[abc-123] Movie.mkv", want: "ABC-123"},
 		{name: "STARS-435-LTX.strm", want: "STARS-435"},
 		{name: "EBOD-526-LTX.STRM", want: "EBOD-526"},
+		{name: "2024-01 IPX-535.mp4", want: "IPX-535"},
 		{name: "ABP-123 and IPX-456.mp4", want: ""},
 		{name: "123-456.mp4", want: ""},
 		{name: "movie.mp4", want: ""},
@@ -228,6 +229,14 @@ func TestExtractJAVNumberLeavesAmbiguousNamesEmpty(t *testing.T) {
 			}
 		})
 	}
+	t.Run("parent_directory_fallback", func(t *testing.T) {
+		if got := ExtractJAVNumberFromPath("STAR-886/01.mp4"); got != "STAR-886" {
+			t.Fatalf("ExtractJAVNumberFromPath(STAR-886/01.mp4) = %q, want STAR-886", got)
+		}
+		if got := ExtractJAVNumberFromPath("work/movie.mp4"); got != "" {
+			t.Fatalf("ExtractJAVNumberFromPath(work/movie.mp4) = %q, want empty", got)
+		}
+	})
 }
 
 func observationsByPath(observations []Observation) map[string]Observation {
