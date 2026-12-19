@@ -512,15 +512,11 @@ func ApplyLibraryRescrape(ctx context.Context, cfg Config, opts RescrapeOptions,
 	}
 
 	lockKey := "rescrape-" + digest(freshBefore.TargetDirectory)
-	lockfd, err := unix.Openat(int(stages.Fd()), lockKey+".lock", unix.O_CREAT|unix.O_RDWR|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
+	unlock, err := acquireStagingLock(stages, lockKey, fmt.Errorf("%w: 目标目录正在执行其他重新刮削任务", ErrStalePlan))
 	if err != nil {
 		return zero, err
 	}
-	defer unix.Close(lockfd)
-	if err = unix.Flock(lockfd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		return zero, fmt.Errorf("%w: 目标目录正在执行其他重新刮削任务", ErrStalePlan)
-	}
-	defer unix.Flock(lockfd, unix.LOCK_UN)
+	defer unlock()
 
 	// Re-verify the target directory snapshot after image downloads and under
 	// the lock so concurrent edits abort before touching disk.

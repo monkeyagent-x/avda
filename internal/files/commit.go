@@ -494,15 +494,11 @@ func commitWithProgress(ctx context.Context, cfg Config, req Request, p Plan, ta
 		return zero, errors.New("暂存目录权限必须为 0700")
 	}
 	key := digest(taskID)
-	lockfd, e := unix.Openat(int(stages.Fd()), key+".lock", unix.O_CREAT|unix.O_RDWR|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
+	unlock, e := acquireStagingLock(stages, "commit-"+key, errors.New("该任务文件整理正在运行"))
 	if e != nil {
 		return zero, e
 	}
-	defer unix.Close(lockfd)
-	if e = unix.Flock(lockfd, unix.LOCK_EX|unix.LOCK_NB); e != nil {
-		return zero, errors.New("该任务文件整理正在运行")
-	}
-	defer unix.Flock(lockfd, unix.LOCK_UN)
+	defer unlock()
 	if e = cleanAbandoned(stages, key, taskID, rootDigest(srcPath, dstPath), src); e != nil {
 		return zero, e
 	}
