@@ -85,15 +85,15 @@ export function LibraryBatchRescrapeResultView({
       {summary && (
         <div className="rescrape-batch-summary" role="status">
           <span>总计 <strong>{summary.total}</strong></span>
-          <span>成功 <strong>{summary.succeeded}</strong></span>
-          <span>待核对 <strong>{summary.needs_review}</strong></span>
-          <span>失败 <strong>{summary.failed}</strong></span>
+          <span className={summary.succeeded > 0 ? "is-succeeded" : undefined}>成功 <strong>{summary.succeeded}</strong></span>
+          <span className={summary.needs_review > 0 ? "is-needs-review" : undefined}>待核对 <strong>{summary.needs_review}</strong></span>
+          <span className={summary.failed > 0 ? "is-failed" : undefined}>失败 <strong>{summary.failed}</strong></span>
           <span>跳过 <strong>{summary.skipped}</strong></span>
           {(summary.pending > 0 || summary.running > 0) && (
-            <span>处理中 <strong>{summary.pending + summary.running}</strong></span>
+            <span className="is-running">处理中 <strong>{summary.pending + summary.running}</strong></span>
           )}
           {typeof summary.saved === "number" && summary.saved > 0 && (
-            <span>已更新 <strong>{summary.saved}</strong></span>
+            <span className="is-succeeded">已更新 <strong>{summary.saved}</strong></span>
           )}
         </div>
       )}

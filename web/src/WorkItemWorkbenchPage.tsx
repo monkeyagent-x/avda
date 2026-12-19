@@ -43,7 +43,7 @@ function safeMediaServerItemURL(value?: string) {
   if (!value) return "";
   try {
     const url = new URL(value);
-    return (url.protocol === "http:" || url.protocol === "https:") && !!url.hostname && !url.username && !url.password && !url.search ? url.href : "";
+    return (url.protocol === "http:" || url.protocol === "https:") && !!url.hostname && !url.username && !url.password ? url.href : "";
   } catch { return ""; }
 }
 
@@ -901,10 +901,30 @@ export default function WorkItemWorkbenchPage({ context: routeContext, loading, 
       if (controller.signal.aborted) return;
       const source = result.sources.find((item) => item.source === "jellyfin");
       const expectedTitle = query.trim().toLocaleLowerCase();
-      const match = source?.status === "ok" ? source.items.find((item) => number
-        ? workNumberSearchTerm(item.number) === number
-        : item.title.trim().toLocaleLowerCase() === expectedTitle) : undefined;
-      setMediaServerItemURL(safeMediaServerItemURL(match?.url));
+      const match = source?.status === "ok" ? source.items.find((item) => {
+        if (number) {
+          const itemNum = workNumberSearchTerm(item.number);
+          if (itemNum === number) return true;
+          if (!itemNum) {
+            const normalizedTitle = workNumberSearchTerm(item.title);
+            return normalizedTitle === number || normalizedTitle.startsWith(`${number} `) || normalizedTitle.includes(` ${number} `);
+          }
+          return false;
+        }
+        return item.title.trim().toLocaleLowerCase() === expectedTitle;
+      }) : undefined;
+      const directURL = safeMediaServerItemURL(match?.url);
+      if (directURL) {
+        setMediaServerItemURL(directURL);
+        return;
+      }
+      if (match?.id) {
+        void request<{ url?: string }>(`/integrations/media-server/items/${encodeURIComponent(match.id)}/link`, { signal: controller.signal })
+          .then((linkResult) => { if (!controller.signal.aborted) setMediaServerItemURL(safeMediaServerItemURL(linkResult.url)); })
+          .catch(() => { if (!controller.signal.aborted) setMediaServerItemURL(""); });
+        return;
+      }
+      setMediaServerItemURL("");
     }).catch(() => {
       if (!controller.signal.aborted) setMediaServerItemURL("");
     });
@@ -1075,6 +1095,18 @@ export default function WorkItemWorkbenchPage({ context: routeContext, loading, 
             <a className="work-item-action-primary" href={tabHref("metadata")} aria-disabled={!identity} onClick={(event) => { if (!identity) event.preventDefault(); }}>
               <AppIcon name="metadata" size={17} />
               <span><strong>查询元信息</strong><small>{identity ? "拉取封面、演员与简介" : "先补充作品编号"}</small></span>
+            </a>
+          )}
+          {stage === "library" && mediaServerItemURL && (
+            <a
+              className="work-item-action-compact work-item-action-mediaserver"
+              href={mediaServerItemURL}
+              target="_blank"
+              rel="noopener noreferrer"
+              referrerPolicy="no-referrer"
+            >
+              <AppIcon name="server" size={15} />
+              <span>在媒体库播放 / 查看 ↗</span>
             </a>
           )}
           <div className="work-item-hero-secondary-grid">

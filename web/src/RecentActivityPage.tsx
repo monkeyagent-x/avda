@@ -310,6 +310,23 @@ function useActivityFeed(limit: number) {
   return { ...feed, loading, error, refresh: () => setRefreshKey((current) => current + 1) };
 }
 
+function activityLabelTone(label?: string): string {
+  if (!label) return "";
+  if (label === "处理完成" || label === "运行完成" || label === "文件已整理" || label === "已确认移动文件" || label === "服务恢复" || label === "JavDB 核对完成" || label === "JavDB 状态已核对") {
+    return " is-succeeded";
+  }
+  if (label === "处理失败" || label === "运行失败") {
+    return " is-failed";
+  }
+  if (label === "等待核对" || label === "等待重试" || label === "已取消" || label === "JavDB 状态暂不可核对") {
+    return " is-needs-review";
+  }
+  if (label === "开始处理" || label === "开始执行步骤" || label === "正在运行" || label === "等待扫描") {
+    return " is-running";
+  }
+  return "";
+}
+
 function ActivityRow({ item, operation, onCancel, onSetInboxClosed }: {
   item: RecentActivityItem;
   operation?: Operation;
@@ -327,7 +344,7 @@ function ActivityRow({ item, operation, onCancel, onSetInboxClosed }: {
   const content = (
     <>
       {item.coverId && <JellyfinCover itemId={item.coverId} title={item.title} className="activity-row-cover" />}
-      <span key={item.eventLabel || areaLabels[item.area]} className="activity-row-label avda-state-change">{item.running && <AppIcon className="avda-status-spinner" name="refresh" size={14} />}{item.eventLabel || areaLabels[item.area]}</span>
+      <span key={item.eventLabel || areaLabels[item.area]} className={`activity-row-label${activityLabelTone(item.eventLabel)} avda-state-change`}>{item.running && <AppIcon className="avda-status-spinner" name="refresh" size={14} />}{item.eventLabel || areaLabels[item.area]}</span>
       <span className="activity-row-content">
         <strong>{item.secondaryHref && item.href ? <a className="activity-row-primary-link" href={item.href}>{item.title}</a> : item.title}</strong>
         <span>{item.detail}</span>

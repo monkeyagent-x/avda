@@ -5987,9 +5987,9 @@ h2:has(.section-title-icon), h3:has(.section-title-icon) { display: flex; align-
 .rescrape-batch-item-error { margin: 0; font-size: 12px; color: #9c2b2e; }
 .rescrape-batch-item-actions { display: flex; align-items: center; gap: 8px; }
 .rescrape-batch-item-detail { margin-top: 12px; padding-top: 12px; border-top: 1px solid #ece5e1; }
-.rescrape-badge.status-succeeded { border-color: #9ec5a8; color: #2d623b; background: #f2f9f4; }
-.rescrape-badge.status-failed { border-color: #d7a69c; color: #8c2d23; background: #fdf4f2; }
-.rescrape-badge.status-needs_review { border-color: #d6c59a; color: #78591b; background: #fdf8eb; }
+.rescrape-badge.status-succeeded { border-color: #c7d1c4; color: #4e5c4b; background: #f6f8f5; }
+.rescrape-badge.status-failed { border-color: #dab0a7; color: #943e2d; background: #fdf4f2; }
+.rescrape-badge.status-needs_review { border-color: #d8c79d; color: #78591b; background: #fdf9ef; }
 .rescrape-batch-stage { margin-top: 16px; padding-top: 14px; border-top: 1px solid #dfd7d3; }
 
 /* Work Item Workbench overhaul: clear lifecycle badges, crisp file rows, non-redundant layout. */
@@ -6585,3 +6585,183 @@ h2:has(.section-title-icon), h3:has(.section-title-icon) { display: flex; align-
     min-height: 44px;
   }
 }
+
+/* Work item hero media server shortcut */
+.work-item-action-mediaserver {
+  width: 100%;
+  justify-content: center;
+  border-color: #c89daa;
+  background: #fff5f7;
+  color: #7d3b50;
+  font-weight: 550;
+}
+.work-item-action-mediaserver:hover {
+  background: #f8e5ea;
+}
+
+/* Compact activity rows when there is no cover thumbnail. */
+.activity-row:not(.has-cover) {
+  min-height: 46px;
+  padding: 7px 6px;
+  gap: 6px 12px;
+}
+.activity-feed-preview .activity-row:not(.has-cover) {
+  min-height: 44px;
+}
+.activity-row:not(.has-cover) .activity-row-content {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.activity-row:not(.has-cover) .activity-row-content strong {
+  flex: none;
+  font-size: 14px;
+}
+.activity-row:not(.has-cover) .activity-row-content > span {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 1.4;
+}
+@media (min-width: 721px) {
+  .activity-row:not(.has-cover).has-secondary {
+    grid-template-columns: 96px minmax(0, 1fr) 72px 104px auto 18px;
+  }
+  .activity-row:not(.has-cover) .activity-row-footer {
+    grid-column: 5;
+    grid-row: 1;
+    justify-self: end;
+    flex-wrap: nowrap;
+    gap: 6px 10px;
+  }
+  .activity-row:not(.has-cover) .activity-row-arrow {
+    grid-column: 6;
+    grid-row: 1;
+  }
+  .activity-feed.is-operations .activity-row:not(.has-cover).has-secondary {
+    grid-template-columns: 96px minmax(0, 1fr) 96px auto 18px;
+    min-height: 44px;
+    padding: 5px 8px;
+  }
+  .activity-feed.is-operations .activity-row:not(.has-cover) .activity-row-footer {
+    grid-column: 4;
+    grid-row: 1;
+  }
+  .activity-feed.is-operations .activity-row:not(.has-cover) .activity-row-arrow {
+    grid-column: 5;
+    grid-row: 1;
+  }
+}
+@media (max-width: 720px) {
+  .activity-row:not(.has-cover) {
+    min-height: 0;
+    padding: 8px 4px;
+  }
+  .activity-row:not(.has-cover) .activity-row-content {
+    flex-wrap: wrap;
+    gap: 2px 8px;
+  }
+}
+
+/* Prominent status & intervention summary banner in operation detail view/modal. */
+.operation-outcome-banner {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 18px;
+  padding: 13px 16px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
+}
+.operation-outcome-headline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+.operation-outcome-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 4px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.operation-outcome-tag {
+  font-size: 12px;
+  font-weight: 600;
+}
+.operation-outcome-banner p {
+  margin: 0;
+  color: #37352f;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.operation-outcome-banner.tone-succeeded {
+  border-color: #c7d1c4;
+  background: #f6f8f5;
+}
+.operation-outcome-pill.tone-succeeded {
+  background: #4e5c4b;
+  color: #fff;
+}
+.operation-outcome-tag.tone-succeeded {
+  color: #4e5c4b;
+}
+.operation-outcome-banner.tone-needs_review,
+.operation-outcome-banner.tone-cancelled {
+  border-color: #d8c79d;
+  background: #fdf9ef;
+}
+.operation-outcome-pill.tone-needs_review,
+.operation-outcome-pill.tone-cancelled {
+  background: #78591b;
+  color: #fff;
+}
+.operation-outcome-tag.tone-needs_review,
+.operation-outcome-tag.tone-cancelled {
+  color: #78591b;
+}
+.operation-outcome-banner.tone-failed {
+  border-color: #dab0a7;
+  background: #fdf4f2;
+}
+.operation-outcome-pill.tone-failed {
+  background: #943e2d;
+  color: #fff;
+}
+.operation-outcome-tag.tone-failed {
+  color: #943e2d;
+}
+.operation-outcome-banner.tone-running,
+.operation-outcome-banner.tone-pending {
+  border-color: #d4a6b3;
+  background: #fff5f7;
+}
+.operation-outcome-pill.tone-running,
+.operation-outcome-pill.tone-pending {
+  background: #a34f68;
+  color: #fff;
+}
+.operation-outcome-tag.tone-running,
+.operation-outcome-tag.tone-pending {
+  color: #7d3b50;
+}
+
+/* Semantic event label tones for Recent Activity (DESIGN.md tokens). */
+.activity-row-label.is-succeeded { color: #4e5c4b; }
+.activity-row-label.is-failed { color: #943e2d; font-weight: 600; }
+.activity-row-label.is-needs-review { color: #78591b; font-weight: 600; }
+.activity-row-label.is-running { color: #7d3b50; }
+
+/* Batch rescrape summary semantic emphasis. */
+.rescrape-batch-summary strong { font-variant-numeric: tabular-nums; }
+.rescrape-batch-summary .is-succeeded { color: #4e5c4b; }
+.rescrape-batch-summary .is-needs-review { color: #78591b; font-weight: 600; }
+.rescrape-batch-summary .is-failed { color: #943e2d; font-weight: 600; }
+.rescrape-batch-summary .is-running { color: #7d3b50; }

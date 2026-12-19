@@ -353,16 +353,70 @@ export function OperationDetailPanel({ operation: selectedOperation, events: sel
   const metadataResult = record(operation.result);
   const suggestedTitle = displayValue(record(metadataResult?.metadata)?.title);
   const title = kindLabel[operation.kind] || operation.kind;
+  const statusBanner = (() => {
+    switch (operation.status) {
+      case "succeeded":
+        return {
+          tone: "succeeded",
+          headline: "已完成",
+          actionTag: "无需介入",
+          summary: operation.kind === "library.rescrape_apply"
+            ? "所选元数据文件已更新完成，视频与 STRM 保持原字节未修改。"
+            : operation.kind === "files.preview" || operation.kind === "library.rescrape_preview"
+              ? "预览已生成，核对无误后可在下方确认执行。"
+              : operation.kind === "metadata.lookup"
+                ? "元数据查询已完成，可选择候选并继续下一步。"
+                : "操作已顺利完成，不需要额外处理。",
+        };
+      case "needs_review":
+        return {
+          tone: "needs_review",
+          headline: "待人工确认",
+          actionTag: operation.inbox_closed_at ? "已关闭待办" : "需要介入",
+          summary: operation.error_message || "部分结果需要你核对确认后再继续。",
+        };
+      case "failed":
+        return {
+          tone: "failed",
+          headline: "处理失败",
+          actionTag: operation.inbox_closed_at ? "已关闭待办" : "需要介入",
+          summary: operation.error_message || "操作未完成，请查看下方原因后重试或调整参数。",
+        };
+      case "running":
+        return {
+          tone: "running",
+          headline: "正在处理",
+          actionTag: "暂无需介入",
+          summary: "后台正在执行，状态会自动刷新；如需停止可点击中止操作。",
+        };
+      case "pending":
+        return {
+          tone: "pending",
+          headline: "等待执行",
+          actionTag: "暂无需介入",
+          summary: "操作已入队等待执行，状态会自动更新。",
+        };
+      case "cancelled":
+        return {
+          tone: "cancelled",
+          headline: "已中止",
+          actionTag: "建议核对",
+          summary: "操作已停止；若涉及文件移动或外部写入，请核对目标目录或对应服务。",
+        };
+      default:
+        return {
+          tone: operation.status,
+          headline: statusLabel[operation.status] || operation.status,
+          actionTag: "请查看详情",
+          summary: operation.error_message || "",
+        };
+    }
+  })();
   return <main className={`operation-detail-page${modal ? " is-modal" : ""}`}>
     {!modal && <a href="#/activity?tab=operations" className="operation-detail-back">← 返回作品处理记录</a>}
     <header className="operation-detail-header">
       <div><p className="operation-detail-eyebrow">作品处理 · 操作记录</p><h1>{operation.media_key || operation.id}</h1><p>{title}{operation.workflow_candidate_id ? " · 属于工作流候选" : ""}</p></div>
       <div className="operation-detail-header-actions">
-        {modal && <button type="button" className="operation-modal-close" onClick={onClose} aria-label="关闭操作详情">×</button>}
-        <span key={operation.status} className={`operation-status operation-${operation.status} avda-state-change`}>
-          {operation.status === "running" && <AppIcon className="avda-status-spinner" name="refresh" size={14} />}
-          {statusLabel[operation.status] || operation.status}
-        </span>
         {operation.workflow_candidate_id && <a className="operation-work-link" href={workflowCandidateHref(operation)}>查看所属流程候选</a>}
         {operation.media_key && <a className="operation-work-link" href={operationWorkbenchHref(operation)}>查看作品工作台</a>}
         {standaloneAttention && <Button type="button" className="text-button" disabled={busy || inboxBusy} onClick={async () => {
@@ -372,8 +426,19 @@ export function OperationDetailPanel({ operation: selectedOperation, events: sel
           catch (cause) { setInboxError(cause instanceof Error ? cause.message : "更新待办状态失败，请刷新后重试。"); }
           finally { setInboxBusy(false); }
         }}>{inboxBusy && <AppIcon className="avda-status-spinner" name="refresh" size={14} />}{inboxBusy ? "正在更新…" : operation.inbox_closed_at ? "重新加入待办" : "关闭待办"}</Button>}
+        {modal && <button type="button" className="operation-modal-close" onClick={onClose} aria-label="关闭操作详情">×</button>}
       </div>
     </header>
+    <section className={`operation-outcome-banner tone-${statusBanner.tone}`} role={operation.status === "failed" || operation.status === "needs_review" ? "alert" : "status"}>
+      <div className="operation-outcome-headline">
+        <span className={`operation-outcome-pill tone-${statusBanner.tone}`}>
+          {operation.status === "running" && <AppIcon className="avda-status-spinner" name="refresh" size={13} />}
+          {statusBanner.headline}
+        </span>
+        <span className={`operation-outcome-tag tone-${statusBanner.tone}`}>{statusBanner.actionTag}</span>
+      </div>
+      {statusBanner.summary && <p>{statusBanner.summary}</p>}
+    </section>
     <div className="operation-detail-layout">
       <section className="operation-detail-main">
         <div className="operation-detail-card">
