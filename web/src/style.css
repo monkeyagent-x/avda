@@ -6502,3 +6502,86 @@ h2:has(.section-title-icon), h3:has(.section-title-icon) { display: flex; align-
     min-height: 44px;
   }
 }
+
+/* Library work directory relocate panel (open paper + DESIGN.md tokens). */
+.relocate-panel {
+  display: grid;
+  gap: 12px;
+}
+.relocate-suggestion {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 10px 12px;
+  border-top: 1px solid #d4a6b3;
+  border-bottom: 1px solid #d4a6b3;
+  background: #fff5f7;
+  color: #37352f;
+  font-size: 13px;
+}
+.relocate-suggestion code {
+  color: #7d3b50;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.relocate-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.relocate-preview {
+  display: grid;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.relocate-path-diff {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 24px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+.relocate-path-diff > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.relocate-path-diff small {
+  color: #625e58;
+  font-size: 12px;
+}
+.relocate-path-diff code {
+  padding: 8px 10px;
+  border-radius: 4px;
+  background: #f2f0ed;
+  color: #37352f;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.relocate-summary {
+  margin: 0;
+  color: #625e58;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.relocate-receipt {
+  margin: 0;
+  padding: 10px 12px;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  background: #fff5f7;
+  color: #37352f;
+  font-size: 13px;
+}
+@media (max-width: 800px) {
+  .relocate-form-grid,
+  .relocate-path-diff {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .relocate-suggestion button,
+  .relocate-panel .rescrape-actions button {
+    min-height: 44px;
+  }
+}

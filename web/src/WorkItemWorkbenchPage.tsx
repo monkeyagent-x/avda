@@ -16,6 +16,7 @@ import JellyfinCover from "./JellyfinCover";
 import { AddToReleaseListButton } from "./AddToReleaseListButton";
 import { ActorExternalSearchLinks, ExternalSearchLinks, workNumberSearchTerm } from "./ExternalSearchLinks";
 import { LibraryRescrapePanel } from "./LibraryRescrapePanel";
+import { LibraryRelocatePanel } from "./LibraryRelocatePanel";
 
 const statusLabels: Record<string, string> = {
   pending: "等待处理", running: "处理中", succeeded: "已完成", failed: "失败待处理", cancelled: "已中止", needs_review: "待确认",
@@ -658,6 +659,7 @@ export default function WorkItemWorkbenchPage({ context: routeContext, loading, 
   const [mediaServerItemURL, setMediaServerItemURL] = useState("");
   const [identityDraft, setIdentityDraft] = useState(context.identity || "");
   const [fileRefresh, setFileRefresh] = useState(0);
+  const [relocateRefresh, setRelocateRefresh] = useState(0);
   const [magnetOpen, setMagnetOpen] = useState(false);
 
   const identity = context.identity?.trim() || "";
@@ -1156,6 +1158,18 @@ export default function WorkItemWorkbenchPage({ context: routeContext, loading, 
               onFileRefresh={() => setFileRefresh((value) => value + 1)}
               onReviewIdentity={(candidate) => { setIdentityDraft(candidate); setIdentityEditing(true); setIdentitySaveError(""); }}
             />
+            {stage === "library" && directoryPath && (
+              <LibraryRelocatePanel
+                sourcePath={directoryPath}
+                identity={identity}
+                refreshSignal={relocateRefresh}
+                onRelocated={(newTargetDir) => {
+                  window.location.hash = workbenchHref({ ...context, root: "library", path: newTargetDir, pathKind: "directory", focus: activeTab });
+                  setFileRefresh((value) => value + 1);
+                  onRefresh();
+                }}
+              />
+            )}
             {stage === "import" && actionComposer}
             {stage === "library" && (
               <section className="work-item-context-section work-item-stage-callout" aria-label="媒体库文件提示">
@@ -1173,12 +1187,24 @@ export default function WorkItemWorkbenchPage({ context: routeContext, loading, 
 
           {activeTab === "metadata" && <>
             {stage === "library" && directoryPath && (
-              <LibraryRescrapePanel
-                targetPath={directoryPath}
-                initialIdentity={identity}
-                workContextID={context.workId}
-                onCompleted={() => { setFileRefresh((value) => value + 1); onRefresh(); }}
-              />
+              <>
+                <LibraryRescrapePanel
+                  targetPath={directoryPath}
+                  initialIdentity={identity}
+                  workContextID={context.workId}
+                  onCompleted={() => { setFileRefresh((value) => value + 1); setRelocateRefresh((value) => value + 1); onRefresh(); }}
+                />
+                <LibraryRelocatePanel
+                  sourcePath={directoryPath}
+                  identity={identity}
+                  refreshSignal={relocateRefresh}
+                  onRelocated={(newTargetDir) => {
+                    window.location.hash = workbenchHref({ ...context, root: "library", path: newTargetDir, pathKind: "directory", focus: activeTab });
+                    setFileRefresh((value) => value + 1);
+                    onRefresh();
+                  }}
+                />
+              </>
             )}
             {metadataSection}
             {stage === "library" ? (

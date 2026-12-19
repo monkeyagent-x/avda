@@ -207,6 +207,8 @@ func New(st *store.Store, opts Options) http.Handler {
 	mux.HandleFunc("GET /api/v1/media/nfo", s.mediaNFO)
 	mux.HandleFunc("GET /api/v1/media/strm", s.mediaSTRM)
 	mux.HandleFunc("POST /api/v1/media/image-preview", s.metadataImagePreview)
+	mux.HandleFunc("POST /api/v1/media/library-relocate-preview", s.libraryRelocatePreview)
+	mux.HandleFunc("POST /api/v1/media/library-relocate-apply", s.libraryRelocateApply)
 	mux.HandleFunc("GET /api/v1/directory-audits", s.listActorDirectoryAudits)
 	mux.HandleFunc("POST /api/v1/directory-audits", s.createActorDirectoryAudit)
 	mux.HandleFunc("GET /api/v1/directory-audits/{id}", s.getActorDirectoryAudit)
