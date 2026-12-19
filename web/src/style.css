@@ -2761,8 +2761,9 @@ footer { max-width: 1460px; margin: 0 auto; padding: 16px 40px 22px; border-colo
 .settings-nav button span { color: #655e59; font-size: 12px; }
 .settings-form { gap: 0 32px; }
 .database-maintenance-form { grid-template-columns: minmax(0, 1fr); gap: 0; }
-.settings-form .setting-section, .settings-view > .setting-section { margin: 0; padding: 20px 0 24px; border: 0; border-bottom: 1px solid #ded4d2; border-radius: 0; background: transparent; }
-.settings-form .setting-section h2, .settings-view > .setting-section h2 { margin: 0 0 7px; color: #393130; font-family: "Songti SC", "STSong", "Noto Serif CJK SC", serif; font-size: 20px; font-weight: 550; }
+.settings-form .setting-section, .settings-view > .setting-section, .security-account-panel > .setting-section { margin: 0; padding: 20px 0 24px; border: 0; border-bottom: 1px solid #ded4d2; border-radius: 0; background: transparent; }
+.settings-form .setting-section h2, .settings-view > .setting-section h2, .security-account-panel > .setting-section h2 { margin: 0 0 7px; color: #393130; font-family: "Songti SC", "STSong", "Noto Serif CJK SC", serif; font-size: 20px; font-weight: 550; }
+.settings-form .setting-section > p:first-of-type, .settings-view > .setting-section > p:first-of-type, .security-account-panel > .setting-section > p:first-of-type { margin-top: 0; color: var(--muted); }
 .settings-form .setting-sources, .settings-form .setting-directories, .settings-form .form-footer { grid-column: 1 / -1; }
 .settings-form .form-footer { margin-top: 2px; border-top: 0; border-bottom: 0; }
 .integration-service-grid { gap: 22px; }

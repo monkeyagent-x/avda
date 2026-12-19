@@ -233,7 +233,7 @@ export function SecurityAccountPanel({
   };
 
   return (
-    <div className="grid gap-6">
+    <div className="security-account-panel grid gap-2">
       {error && <p className="connection-check-error" role="alert">{error}</p>}
       {notice && <p className="footnote" role="status">{notice}</p>}
 
