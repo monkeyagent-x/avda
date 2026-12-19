@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -484,16 +485,19 @@ func (s *server) runLibraryRescrapePreviewItem(parent context.Context, cfg files
 				message = failure.Error.Message
 			}
 		}
+		log.Printf("library rescrape lookup failed (number=%q target=%q adapters=%v http=%d code=%s): %s", input.Number, input.TargetPath, input.Adapters, recorder.Code, code, message)
 		return "failed", code, message, files.RescrapePlan{}, rawMetadata
 	}
 
 	var parsed metadata.Result
 	if err := json.Unmarshal(rawMetadata, &parsed); err != nil {
+		log.Printf("library rescrape metadata decode failed (number=%q target=%q): %v", input.Number, input.TargetPath, err)
 		return "failed", "lookup_failed", "元数据响应无法解析", files.RescrapePlan{}, rawMetadata
 	}
 	if input.SelectedCandidate != nil {
 		chosen, found := selectRescrapeCandidate(parsed.Outcomes, *input.SelectedCandidate)
 		if !found {
+			log.Printf("library rescrape selected candidate missing (number=%q target=%q adapter=%s upstream=%q upstream_id=%q)", input.Number, input.TargetPath, input.SelectedCandidate.Adapter, input.SelectedCandidate.Upstream, input.SelectedCandidate.UpstreamID)
 			return "failed", "selected_candidate_not_found", "未找到所选候选结果，请重新查询后选择", files.RescrapePlan{}, rawMetadata
 		}
 		normalized, _ := metadata.Normalize(chosen.Metadata, input.Normalization)
@@ -519,6 +523,7 @@ func (s *server) runLibraryRescrapePreviewItem(parent context.Context, cfg files
 		case ctx.Err() != nil:
 			code = "cancelled"
 		}
+		log.Printf("library rescrape preview failed (number=%q target=%q code=%s): %v", input.Number, input.TargetPath, code, planErr)
 		return "failed", code, planErr.Error(), files.RescrapePlan{}, nil
 	}
 	if len(parsed.Differences) > 0 {
@@ -533,12 +538,14 @@ func (s *server) runLibraryRescrapePreviewItem(parent context.Context, cfg files
 		MetadataResult: rawMetadata,
 	})
 	if err != nil {
+		log.Printf("library rescrape preview encode failed (number=%q target=%q): %v", input.Number, input.TargetPath, err)
 		return "failed", "result_encode_failed", "无法保存重新刮削预览结果", files.RescrapePlan{}, nil
 	}
 	status, code, message := "succeeded", "", ""
 	if len(plan.Blockers) > 0 {
 		status, code, message = "needs_review", "plan_blocked", "重新刮削预览存在阻断项，请检查目标目录"
 	}
+	log.Printf("library rescrape preview completed (number=%q target=%q adapters=%v status=%s blockers=%d)", input.Number, input.TargetPath, input.Adapters, status, len(plan.Blockers))
 	return status, code, message, plan, encoded
 }
 
@@ -581,13 +588,16 @@ func (s *server) executeLibraryRescrapeApplyOperation(parent context.Context, id
 		case ctx.Err() != nil:
 			message = "重新刮削更新超时或已取消"
 		}
+		log.Printf("library rescrape apply failed (op=%s number=%q target=%q code=%s): %v", id, input.Options.Identity, input.Options.TargetPath, code, err)
 		_ = s.store.FinishOperation(id, "failed", code, message, encoded)
 		return
 	}
 	if receipt.Partial {
+		log.Printf("library rescrape apply partial (op=%s number=%q target=%q results=%d)", id, input.Options.Identity, receipt.TargetDirectory, len(receipt.Results))
 		_ = s.store.FinishOperation(id, "needs_review", "partial_success", "部分元数据文件已更新，部分图片下载或写入失败（原有图片已保留）", encoded)
 		return
 	}
+	log.Printf("library rescrape apply succeeded (op=%s number=%q target=%q results=%d)", id, input.Options.Identity, receipt.TargetDirectory, len(receipt.Results))
 	_ = s.store.FinishOperation(id, "succeeded", "", "", encoded)
 }
 

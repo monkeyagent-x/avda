@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"errors"
+	"log"
 	"net"
 	"net/http"
 	"strings"
@@ -246,6 +247,7 @@ func (s *server) authSetup(w http.ResponseWriter, r *http.Request) {
 	if s.opts.AdminToken != "" {
 		headerSecret, _ := extractHeaderSecret(r)
 		if !s.matchesAdminToken(headerSecret) && !s.matchesAdminToken(strings.TrimSpace(req.AdminToken)) {
+			log.Printf("auth setup failed (ip=%s username=%q): admin token mismatch", clientIPAddress(r), strings.TrimSpace(req.Username))
 			fail(w, http.StatusUnauthorized, "unauthorized", "当前实例已配置管理令牌，初始化管理员账号需验证管理令牌。")
 			return
 		}
@@ -253,17 +255,21 @@ func (s *server) authSetup(w http.ResponseWriter, r *http.Request) {
 	user, err := s.store.CreateInitialAdmin(req.Username, req.DisplayName, req.Password)
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
+			log.Printf("auth setup failed (ip=%s username=%q): already initialized", clientIPAddress(r), strings.TrimSpace(req.Username))
 			fail(w, http.StatusConflict, "already_initialized", "管理员账号已初始化，请直接登录。")
 			return
 		}
+		log.Printf("auth setup failed (ip=%s username=%q): %v", clientIPAddress(r), strings.TrimSpace(req.Username), err)
 		fail(w, http.StatusBadRequest, "invalid_setup", err.Error())
 		return
 	}
 	token, session, err := s.store.CreateSession(user.ID, r.UserAgent(), clientIPAddress(r), defaultSessionTTL)
 	if err != nil {
+		log.Printf("auth setup session creation failed (username=%q): %v", user.Username, err)
 		problem(w, err)
 		return
 	}
+	log.Printf("auth setup succeeded (ip=%s username=%q)", clientIPAddress(r), user.Username)
 	s.setSessionCookie(w, r, token, defaultSessionTTL)
 	session.Current = true
 	write(w, http.StatusCreated, map[string]any{
@@ -275,6 +281,7 @@ func (s *server) authSetup(w http.ResponseWriter, r *http.Request) {
 func (s *server) authLogin(w http.ResponseWriter, r *http.Request) {
 	ip := clientIPAddress(r)
 	if !s.loginLimiter.allow(ip) {
+		log.Printf("auth login blocked (ip=%s): rate_limited", ip)
 		fail(w, http.StatusTooManyRequests, "rate_limited", "登录失败次数过多，请 5 分钟后再试。")
 		return
 	}
@@ -290,9 +297,11 @@ func (s *server) authLogin(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, store.ErrInvalidCredentials) {
 			s.loginLimiter.recordFailure(ip)
+			log.Printf("auth login failed (ip=%s username=%q): invalid_credentials", ip, strings.TrimSpace(req.Username))
 			fail(w, http.StatusUnauthorized, "invalid_credentials", "用户名或密码错误。")
 			return
 		}
+		log.Printf("auth login failed (ip=%s username=%q): %v", ip, strings.TrimSpace(req.Username), err)
 		problem(w, err)
 		return
 	}
@@ -303,9 +312,11 @@ func (s *server) authLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	token, session, err := s.store.CreateSession(user.ID, r.UserAgent(), ip, ttl)
 	if err != nil {
+		log.Printf("auth login session creation failed (ip=%s username=%q): %v", ip, user.Username, err)
 		problem(w, err)
 		return
 	}
+	log.Printf("auth login succeeded (ip=%s username=%q session=%s)", ip, user.Username, session.ID)
 	s.setSessionCookie(w, r, token, ttl)
 	session.Current = true
 	write(w, http.StatusOK, map[string]any{
@@ -361,15 +372,18 @@ func (s *server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.store.UpdateUserPassword(principal.User.ID, req.CurrentPassword, req.NewPassword); err != nil {
 		if errors.Is(err, store.ErrInvalidCredentials) {
+			log.Printf("auth password change failed (username=%q): invalid_credentials", principal.User.Username)
 			fail(w, http.StatusUnauthorized, "invalid_credentials", "当前密码不正确。")
 			return
 		}
+		log.Printf("auth password change failed (username=%q): %v", principal.User.Username, err)
 		fail(w, http.StatusBadRequest, "invalid_password", err.Error())
 		return
 	}
 	if req.RevokeOtherSessions && principal.Session != nil {
 		_ = s.store.DeleteOtherSessions(principal.User.ID, principal.Session.ID)
 	}
+	log.Printf("auth password changed (username=%q revoke_others=%t)", principal.User.Username, req.RevokeOtherSessions)
 	write(w, http.StatusOK, map[string]any{"ok": true})
 }
 

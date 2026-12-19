@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"path"
@@ -724,7 +725,15 @@ func (s *server) executeMetadataOperation(parent context.Context, id string, inp
 	request.Header.Set("Content-Type", "application/json")
 	s.opts.Metadata.ServeHTTP(recorder, request)
 	result := json.RawMessage(recorder.Body.Bytes())
+	var lookupMeta struct {
+		Number   string   `json:"number"`
+		Adapters []string `json:"adapters"`
+	}
+	_ = json.Unmarshal(input, &lookupMeta)
 	if recorder.Code >= 200 && recorder.Code < 300 && json.Valid(result) {
+		var parsed metadata.Result
+		_ = json.Unmarshal(result, &parsed)
+		log.Printf("metadata lookup completed (op=%s number=%q adapters=%v needs_review=%t title_present=%t)", id, lookupMeta.Number, lookupMeta.Adapters, parsed.NeedsReview, strings.TrimSpace(parsed.Metadata.Title) != "")
 		_ = s.store.FinishOperation(id, "succeeded", "", "", result)
 		return
 	}
@@ -743,6 +752,7 @@ func (s *server) executeMetadataOperation(parent context.Context, id string, inp
 			message = failure.Error.Message
 		}
 	}
+	log.Printf("metadata lookup failed (op=%s number=%q adapters=%v http=%d code=%s): %s", id, lookupMeta.Number, lookupMeta.Adapters, recorder.Code, code, message)
 	_ = s.store.FinishOperation(id, "failed", code, message, result)
 }
 
@@ -771,11 +781,13 @@ func (s *server) executeFolderPreviewOperation(parent context.Context, id string
 		if ctx.Err() != nil {
 			message = "整理预览超时或已取消"
 		}
+		log.Printf("files preview failed (op=%s identity=%q source=%q): %v", id, request.Request.Identity, request.Request.SourcePath, err)
 		_ = s.store.FinishOperation(id, "failed", "file_preview_failed", message, nil)
 		return
 	}
 	result, marshalErr := json.Marshal(plan)
 	if marshalErr != nil {
+		log.Printf("files preview encode failed (op=%s identity=%q): %v", id, request.Request.Identity, marshalErr)
 		_ = s.store.FinishOperation(id, "failed", "result_encode_failed", "无法保存整理预览结果", nil)
 		return
 	}
@@ -783,6 +795,7 @@ func (s *server) executeFolderPreviewOperation(parent context.Context, id string
 	if len(plan.Blockers) > 0 {
 		status, code, message = "needs_review", "plan_blocked", "整理预览包含阻断项，请检查来源文件和目标目录"
 	}
+	log.Printf("files preview completed (op=%s identity=%q target=%q status=%s blockers=%d)", id, request.Request.Identity, plan.TargetDirectory, status, len(plan.Blockers))
 	_ = s.store.FinishOperation(id, status, code, message, result)
 }
 
@@ -829,14 +842,17 @@ func (s *server) executeFileApplyOperation(parent context.Context, id string, in
 		case ctx.Err() != nil:
 			message = "文件移动超时或已取消；请检查来源和目标目录后再恢复操作"
 		}
+		log.Printf("files apply failed (op=%s identity=%q target=%q code=%s): %v", id, request.Request.Identity, request.Plan.TargetDirectory, code, err)
 		_ = s.store.FinishOperation(id, "failed", code, message, nil)
 		return
 	}
 	result, marshalErr := json.Marshal(receipt)
 	if marshalErr != nil {
+		log.Printf("files apply receipt encode failed (op=%s identity=%q target=%q): %v", id, request.Request.Identity, request.Plan.TargetDirectory, marshalErr)
 		_ = s.store.FinishOperation(id, "failed", "result_encode_failed", "目标目录已发布，但操作回执无法保存；请检查来源和目标后再恢复此操作", nil)
 		return
 	}
+	log.Printf("files apply succeeded (op=%s identity=%q target=%q files=%d images=%d)", id, request.Request.Identity, receipt.TargetDirectory, len(receipt.Files), len(receipt.Images))
 	_ = s.store.FinishOperation(id, "succeeded", "", "", result)
 }
 
