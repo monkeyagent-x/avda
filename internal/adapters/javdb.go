@@ -51,18 +51,18 @@ func (a *JavDB) Lookup(ctx context.Context, q metadata.MetadataQuery) ([]metadat
 		return nil, javDBStatusError(page.Status)
 	}
 	requested := metadata.NormalizeNumber(q.Number)
-	var hit *javdb.SearchHit
+	var exact []javdb.SearchHit
 	for i := range page.Items {
-		if metadata.NormalizeNumber(page.Items[i].Number) != requested {
-			continue
+		if metadata.NormalizeNumber(page.Items[i].Number) == requested {
+			exact = append(exact, page.Items[i])
 		}
-		if hit != nil {
-			return nil, metadata.NewError(metadata.IdentityConflict, "JavDB returned multiple exact-number records", false)
-		}
-		hit = &page.Items[i]
 	}
-	if hit == nil {
+	if len(exact) == 0 {
 		return nil, metadata.NewError(metadata.NotFound, "JavDB has no exact matching title", false)
+	}
+	hit, conflict := selectJavDBExactHit(exact)
+	if conflict {
+		return nil, metadata.NewError(metadata.IdentityConflict, "JavDB returned multiple exact-number records", false)
 	}
 
 	value := metadata.Metadata{Number: requested, Title: hit.Title, ReleaseDate: hit.ReleaseDate, Actors: append([]string(nil), hit.Actors...), CoverURL: hit.Thumbnail, PosterURL: hit.Thumbnail}
@@ -94,6 +94,68 @@ func (a *JavDB) Lookup(ctx context.Context, q metadata.MetadataQuery) ([]metadat
 		return nil, err
 	}
 	return []metadata.Candidate{candidate}, nil
+}
+
+func selectJavDBExactHit(hits []javdb.SearchHit) (*javdb.SearchHit, bool) {
+	if len(hits) == 0 {
+		return nil, false
+	}
+	if len(hits) == 1 {
+		return &hits[0], false
+	}
+	for i := 1; i < len(hits); i++ {
+		if !javDBHitsSameWork(hits[0], hits[i]) {
+			return nil, true
+		}
+	}
+	best := &hits[0]
+	bestScore := javDBHitScore(*best)
+	for i := 1; i < len(hits); i++ {
+		if s := javDBHitScore(hits[i]); s > bestScore {
+			best = &hits[i]
+			bestScore = s
+		}
+	}
+	return best, false
+}
+
+func javDBHitsSameWork(a, b javdb.SearchHit) bool {
+	if strings.TrimSpace(a.ReleaseDate) != "" && strings.TrimSpace(a.ReleaseDate) == strings.TrimSpace(b.ReleaseDate) {
+		return true
+	}
+	actorsA := make(map[string]struct{}, len(a.Actors))
+	for _, actor := range a.Actors {
+		name := strings.ToLower(strings.TrimSpace(actor))
+		if name != "" {
+			actorsA[name] = struct{}{}
+		}
+	}
+	for _, actor := range b.Actors {
+		name := strings.ToLower(strings.TrimSpace(actor))
+		if name != "" {
+			if _, ok := actorsA[name]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func javDBHitScore(h javdb.SearchHit) int {
+	score := 0
+	if strings.TrimSpace(h.Thumbnail) != "" {
+		score += 2
+	}
+	if strings.TrimSpace(h.ReleaseDate) != "" {
+		score += 2
+	}
+	if len(h.Actors) > 0 {
+		score += 2
+	}
+	if strings.TrimSpace(h.Title) != "" {
+		score += 1
+	}
+	return score
 }
 
 func javDBStatusError(status javdb.CheckStatus) error {

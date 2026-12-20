@@ -1,6 +1,7 @@
 package adapters
 
 import (
+	"avda/internal/integrations/javdb"
 	"avda/internal/metadata"
 	"bytes"
 	"context"
@@ -453,5 +454,34 @@ func TestMetaTubeLookupDigitPrefixedNumber(t *testing.T) {
 	cs, err := mt.Lookup(context.Background(), metadata.MetadataQuery{MediaType: "jav", Number: "459TEN-031"})
 	if err != nil || len(cs) != 1 || cs[0].Metadata.Number != "459TEN-031" || cs[0].Metadata.Runtime != 90 {
 		t.Fatalf("MetaTube.Lookup(459TEN-031) = (%+v, %v)", cs, err)
+	}
+}
+
+func TestSelectJavDBExactHit(t *testing.T) {
+	sameRelease := []javdb.SearchHit{
+		{VideoID: "a", Number: "MIDV-024", Title: "MIDV-024", ReleaseDate: "2022-01-01"},
+		{VideoID: "b", Number: "MIDV-024", Title: "MIDV-024 Blu-ray", ReleaseDate: "2022-01-01", Thumbnail: "https://example.com/b.jpg", Actors: []string{"石川澪"}},
+	}
+	hit, conflict := selectJavDBExactHit(sameRelease)
+	if conflict || hit == nil || hit.VideoID != "b" {
+		t.Fatalf("same release = (%+v, %v), want hit b without conflict", hit, conflict)
+	}
+
+	sameActor := []javdb.SearchHit{
+		{VideoID: "a", Number: "MIDV-024", Title: "MIDV-024", ReleaseDate: "2022-01-01", Actors: []string{"石川澪"}, Thumbnail: "https://example.com/a.jpg"},
+		{VideoID: "b", Number: "MIDV-024", Title: "MIDV-024 Reissue", ReleaseDate: "2023-01-01", Actors: []string{"石川澪"}},
+	}
+	hit, conflict = selectJavDBExactHit(sameActor)
+	if conflict || hit == nil || hit.VideoID != "a" {
+		t.Fatalf("same actor = (%+v, %v), want hit a without conflict", hit, conflict)
+	}
+
+	differentWorks := []javdb.SearchHit{
+		{VideoID: "a", Number: "SS-054", Title: "Work A", ReleaseDate: "2020-01-01", Actors: []string{"Actor A"}},
+		{VideoID: "b", Number: "SS-054", Title: "Work B", ReleaseDate: "2024-06-01", Actors: []string{"Actor B"}},
+	}
+	hit, conflict = selectJavDBExactHit(differentWorks)
+	if !conflict || hit != nil {
+		t.Fatalf("different works = (%+v, %v), want conflict", hit, conflict)
 	}
 }
