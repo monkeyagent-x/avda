@@ -275,6 +275,33 @@ func TestDownloadMetadataImageRejectsNonImageType(t *testing.T) {
 	}
 }
 
+func TestDownloadMetadataImageAllowsBinaryOctetStreamXORJPEG(t *testing.T) {
+	imageBytes := encodeTestJPEG(t, makeWhiteBackdropPortraitFixture(80, 120))
+	wrappedJPEG := make([]byte, len(imageBytes)+1)
+	wrappedJPEG[0] = 0x9B
+	for i, value := range imageBytes {
+		wrappedJPEG[i+1] = value ^ 0x9B
+	}
+	client := &http.Client{Transport: imageRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		header := http.Header{}
+		header.Set("Content-Type", "binary/octet-stream")
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     header,
+			Body:       io.NopCloser(bytes.NewReader(wrappedJPEG)),
+			Request:    req,
+		}, nil
+	})}
+	source, err := url.Parse("https://tp.mllsh.com/covers/test.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, ext, reason, downloadErr := downloadMetadataImageWithClient(context.Background(), client, source, maxImageBytes, nil, "poster")
+	if downloadErr != nil || reason != "" || ext != ".jpg" || len(data) == 0 {
+		t.Fatalf("download = (%d, %q, %q, %v), want decoded .jpg", len(data), ext, reason, downloadErr)
+	}
+}
+
 func TestDownloadMetadataImageRejectsPlaceholders(t *testing.T) {
 	nowPrintingJPEG := encodeTestJPEG(t, makeNowPrintingFixture(800, 538))
 	nowPrintingPNG := encodeTestPNG(t, makeNowPrintingFixture(590, 800))

@@ -107,7 +107,7 @@ func declaredImageType(header string) (string, string) {
 		return "", "unsupported_type"
 	}
 	switch strings.ToLower(mediaType) {
-	case "", "application/octet-stream":
+	case "", "application/octet-stream", "binary/octet-stream":
 		return "", ""
 	case "image/jpeg", "image/jpg":
 		return "jpeg", ""
