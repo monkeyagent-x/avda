@@ -259,7 +259,7 @@ func (p *Poller) backfillReleaseItemMedia(ctx context.Context) {
 		go func(candidate domain.ReleaseItem) {
 			defer wait.Done()
 			defer func() { <-slots }()
-			lookupCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			lookupCtx, cancel := context.WithTimeout(ctx, releaseEnrichmentTimeout)
 			defer cancel()
 			_, _ = p.enrichReleaseItem(lookupCtx, candidate, 0)
 		}(item)
@@ -286,6 +286,11 @@ func releaseGalleryEnrichmentDue(item domain.ReleaseItem) bool {
 func releaseEnrichmentDue(item domain.ReleaseItem) bool {
 	return releaseMediaEnrichmentDue(item) || releaseGalleryEnrichmentDue(item)
 }
+
+// releaseEnrichmentTimeout covers metadata lookup, an optional JavDB detail
+// search, and gallery fetches. The previous 8s budget expired before a 10s
+// gallery request could finish, so items stayed unchecked.
+const releaseEnrichmentTimeout = 45 * time.Second
 
 func hasJavDBDetailSource(item domain.ReleaseItem) bool {
 	for _, source := range item.Sources {

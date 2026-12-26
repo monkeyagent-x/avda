@@ -11,16 +11,18 @@ function safeURL(value: string) {
 }
 
 export default function CachedExternalImage({
-  src, alt, className, onError,
+  src, alt, className, onError, onLoad,
 }: {
-  src: string; alt: string; className?: string; onError?: (image: HTMLImageElement) => void;
+  src: string; alt: string; className?: string; onError?: (image: HTMLImageElement) => void; onLoad?: (image: HTMLImageElement) => void;
 }) {
   const imageRef = useRef<HTMLImageElement>(null);
   const onErrorRef = useRef(onError);
+  const onLoadRef = useRef(onLoad);
   const [visible, setVisible] = useState(false);
   const [cachedSrc, setCachedSrc] = useState("");
   const url = safeURL(src);
   onErrorRef.current = onError;
+  onLoadRef.current = onLoad;
 
   useEffect(() => {
     const image = imageRef.current;
@@ -60,5 +62,5 @@ export default function CachedExternalImage({
     };
   }, [url, visible]);
 
-  return <img ref={imageRef} src={cachedSrc || undefined} className={className} alt={alt} loading="lazy" referrerPolicy="no-referrer" onError={(event) => onErrorRef.current?.(event.currentTarget)} />;
+  return <img ref={imageRef} src={cachedSrc || undefined} className={className} alt={alt} loading="lazy" referrerPolicy="no-referrer" onLoad={(event) => onLoadRef.current?.(event.currentTarget)} onError={(event) => onErrorRef.current?.(event.currentTarget)} />;
 }

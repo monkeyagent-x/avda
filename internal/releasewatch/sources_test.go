@@ -46,6 +46,17 @@ func TestFetchFeedFiltersNumberPrefixAndKeepsSourceLink(t *testing.T) {
 	}
 }
 
+func TestResolveExternalURLPrefersFullJavDBCover(t *testing.T) {
+	got := resolveExternalURL("https://tp.mllsh.com/rhe951l4q/small_covers/bk/bKvRnB.jpg", "https://javdb.com/video_codes/SNOS")
+	if got != "https://tp.mllsh.com/rhe951l4q/covers/bk/bKvRnB.jpg" {
+		t.Fatalf("cover url = %q", got)
+	}
+	got = resolveExternalURL("https://c0.jdbstatic.com/thumbs/bk/bKvRnB.jpg", "https://javdb.com/video_codes/SNOS")
+	if got != "https://c0.jdbstatic.com/covers/bk/bKvRnB.jpg" {
+		t.Fatalf("jdbstatic cover url = %q", got)
+	}
+}
+
 func TestFetchDirectPageExtractsCandidateAndRejectsUnsafeLinks(t *testing.T) {
 	page := `<html><body><article><a href="/v/123"><img src="https://img.example/123.jpg"><span>SNOS-123 新作标题</span></a></article><a href="javascript:alert(1)">SNOS-456</a></body></html>`
 	fetcher := fetcherWithBody(page, "text/html; charset=utf-8")

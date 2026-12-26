@@ -122,7 +122,7 @@ func (s *server) mediaActorWorks(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
 	entry := store.JavDBActorFilmographyCache{ActorID: filmography.ActorID, Actor: filmography.Actor, Payload: payload, CachedAt: now, ExpiresAt: now.Add(javDBActorFilmographyTTL)}
 	_ = s.store.SaveJavDBActorFilmography(name, entry)
-	write(w, http.StatusOK, mediaActorWorksResponse{Status: "fresh", Items: filmography.Items, Actor: filmography.Actor, ActorID: filmography.ActorID, CachedAt: now.Format(time.RFC3339), Resolution: resolution})
+	write(w, http.StatusOK, mediaActorWorksResponse{Status: "fresh", Items: originalActorWorkCovers(filmography.Items), Actor: filmography.Actor, ActorID: filmography.ActorID, CachedAt: now.Format(time.RFC3339), Resolution: resolution})
 }
 
 func matchJavDBActor(actors []javdb.ActorHit, query string, allowSingleFallback bool) (*javdb.ActorHit, actorResolution) {
@@ -194,7 +194,19 @@ func writeCachedActorWorks(w http.ResponseWriter, cached store.JavDBActorFilmogr
 	if resolution == "" {
 		resolution = filmography.Resolution
 	}
-	write(w, http.StatusOK, mediaActorWorksResponse{Status: status, Items: filmography.Items, Actor: filmography.Actor, ActorID: cached.ActorID, CachedAt: cached.CachedAt.Format(time.RFC3339), Error: message, Resolution: resolution})
+	write(w, http.StatusOK, mediaActorWorksResponse{Status: status, Items: originalActorWorkCovers(filmography.Items), Actor: filmography.Actor, ActorID: cached.ActorID, CachedAt: cached.CachedAt.Format(time.RFC3339), Error: message, Resolution: resolution})
+}
+
+func originalActorWorkCovers(items []javdb.SearchHit) []javdb.SearchHit {
+	if len(items) == 0 {
+		return items
+	}
+	out := make([]javdb.SearchHit, len(items))
+	copy(out, items)
+	for i := range out {
+		out[i].Thumbnail = javdb.PreferOriginalCoverURL(out[i].Thumbnail)
+	}
+	return out
 }
 
 func writeActorWorksFailure(w http.ResponseWriter, cached store.JavDBActorFilmographyCache, hasStale bool, resolution actorResolution, message string) {

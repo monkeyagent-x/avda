@@ -920,7 +920,13 @@ function ReleaseItems({
       const selected = selectedItemIDs.includes(item.id);
       return <article className={`release-watch-item${coverURL ? " has-cover" : ""}${compact ? " is-compact" : ""}${selected ? " is-selected" : ""}`} key={item.id}>
         {coverURL && <button className="release-watch-cover-frame release-watch-cover-trigger" type="button" aria-label={`放大查看 ${item.number ? `${item.number} ` : ""}${item.title} 封面`} onClick={() => openCoverPreview(item)} style={{ viewTransitionName: transitioningCoverID === item.id ? "avda-media-image" : "none" }}>
-          <CachedExternalImage className="release-watch-cover" src={coverURL} alt="" onError={(image) => image.parentElement?.classList.add("is-missing")} />
+          <CachedExternalImage className="release-watch-cover" src={coverURL} alt="" onLoad={(image) => {
+            const frame = image.parentElement;
+            if (!frame || !image.naturalWidth || !image.naturalHeight) return;
+            frame.style.setProperty("--cover-ratio", String(image.naturalWidth / image.naturalHeight));
+            frame.classList.toggle("is-portrait", image.naturalHeight > image.naturalWidth);
+            frame.classList.toggle("is-landscape", image.naturalWidth >= image.naturalHeight);
+          }} onError={(image) => image.parentElement?.classList.add("is-missing")} />
           <span className="release-watch-cover-zoom"><AppIcon name="image" size={14} />查看大图</span>
         </button>}
         <div className="release-watch-item-content">

@@ -42,6 +42,26 @@ func TestReleaseWatchUpsertMergesSourcesAndKeepsUserState(t *testing.T) {
 	}
 }
 
+func TestReleaseWatchCoverUsesFullImage(t *testing.T) {
+	st := openTest(t)
+	subscription, err := st.SaveReleaseSubscription(domain.ReleaseSubscription{
+		Name: "SNOS 新作", TargetType: "number_prefix", TargetValue: "SNOS", Enabled: true, IntervalMinutes: 360,
+		Sources:      []domain.ReleaseSource{{ID: "src-a", Kind: "direct", Provider: "javdb", PageURL: "https://javdb.com/video_codes/SNOS", Enabled: true}},
+		JavDBAddMode: "off",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := domain.ReleaseSourceLink{SourceID: "src-a", Kind: "direct", Provider: "javdb", DetailURL: "https://javdb.com/v/bKvRnB"}
+	item, _, err := st.UpsertReleaseItem("javdb:SNOS-464", "SNOS-464", "封面", "2026-12-18", "https://tp.mllsh.com/rhe951l4q/small_covers/bk/bKvRnB.jpg", subscription.ID, "new", link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item.CoverURL != "https://tp.mllsh.com/rhe951l4q/covers/bk/bKvRnB.jpg" {
+		t.Fatalf("stored cover = %q", item.CoverURL)
+	}
+}
+
 func TestReleaseWatchScanCompletesBaselineOnlyAfterSourcesSucceed(t *testing.T) {
 	st := openTest(t)
 	item, err := st.SaveReleaseSubscription(domain.ReleaseSubscription{

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"avda/internal/domain"
+	"avda/internal/integrations/javdb"
 )
 
 var ErrReleaseWatchNotFound = errors.New("release watch record not found")
@@ -316,16 +317,7 @@ func preferOriginalJavDBCoverURL(provider, raw string) string {
 	if (host == "javdb.com" || strings.HasSuffix(host, ".javdb.com")) && (strings.HasPrefix(strings.ToLower(u.Path), "/actors/") || strings.HasPrefix(strings.ToLower(u.Path), "/actresses/") || strings.HasPrefix(strings.ToLower(u.Path), "/actress/")) {
 		return ""
 	}
-	if host != "jdbstatic.com" && !strings.HasSuffix(host, ".jdbstatic.com") {
-		return strings.TrimSpace(raw)
-	}
-	path := strings.ToLower(u.Path)
-	if index := strings.Index(path, "/thumbs/"); index >= 0 {
-		u.Path = u.Path[:index] + strings.Replace(u.Path[index:], "/thumbs/", "/covers/", 1)
-		u.RawPath = ""
-		return u.String()
-	}
-	return strings.TrimSpace(raw)
+	return javdb.PreferOriginalCoverURL(raw)
 }
 
 func mergeReleaseActors(existing, incoming []string) []string {
@@ -698,6 +690,7 @@ func (s *Store) GetReleaseItem(id string) (domain.ReleaseItem, error) {
 	if err != nil {
 		return item, err
 	}
+	item.CoverURL = javdb.PreferOriginalCoverURL(item.CoverURL)
 	if err = json.Unmarshal([]byte(sources), &item.Sources); err != nil {
 		return item, err
 	}

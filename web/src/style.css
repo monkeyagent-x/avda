@@ -4609,11 +4609,12 @@ dialog.image-preview-dialog[open] {
 .release-watch-item.is-selected { border-color: #d1a0ad; }
 .release-watch-item::before { position: absolute; background: #a34f68; content: ""; }
 .release-watch-item:not(.has-cover) { grid-template-columns: minmax(0, 1fr) minmax(165px, .32fr); }
-.release-watch-cover-frame { position: relative; display: grid; width: 100%; aspect-ratio: 800 / 538; align-self: center; place-items: center; overflow: hidden; border: 1px solid #e1d7d4; border-radius: 2px; }
+.release-watch-cover-frame { position: relative; display: grid; width: 100%; min-height: 148px; align-self: start; place-items: center; overflow: hidden; border: 1px solid #e1d7d4; border-radius: 2px; }
+.release-watch-cover-frame.is-portrait { width: min(100%, calc(400px * var(--cover-ratio, 0.735))); justify-self: start; }
 .release-watch-cover-trigger { padding: 0; color: inherit; cursor: zoom-in; font: inherit; text-align: left; appearance: none; transition: border-color 150ms ease, box-shadow 150ms ease; }
 .release-watch-cover-trigger:hover { border-color: #b77a8b; box-shadow: 0 3px 12px rgb(112 53 72 / 12%); }
 .release-watch-cover-trigger:focus-visible { outline: 2px solid #a34f68; outline-offset: 3px; }
-.release-watch-cover { display: block; width: 100%; height: 100%; object-fit: contain; }
+.release-watch-cover { display: block; width: 100%; height: auto; max-height: 400px; object-fit: contain; }
 .release-watch-cover-zoom { position: absolute; right: 7px; bottom: 7px; display: inline-flex; align-items: center; gap: 5px; padding: 5px 7px; border: 1px solid rgb(255 255 255 / 75%); border-radius: 3px; background: rgb(49 35 40 / 72%); color: #fffafb; font-size: 10px; line-height: 1; opacity: .88; pointer-events: none; transition: background-color 150ms ease, opacity 150ms ease; }
 .release-watch-cover-trigger:hover .release-watch-cover-zoom,
 .release-watch-cover-trigger:focus-visible .release-watch-cover-zoom { background: rgb(123 51 76 / 92%); opacity: 1; }
@@ -4683,7 +4684,9 @@ dialog.image-preview-dialog[open] {
 .release-watch-source-links a:hover { color: #512334; text-decoration: underline; text-underline-offset: 3px; }
 .release-watch-source-links a:focus-visible { outline: 2px solid #a34f68; outline-offset: 2px; }
 .release-watch-item-list.is-compact .release-watch-item { grid-template-columns: minmax(145px, .56fr) minmax(0, 1.8fr) minmax(145px, .55fr); gap: 14px; padding: 12px; }
-.release-watch-item-list.is-compact .release-watch-cover-frame { width: 100%; }
+.release-watch-item-list.is-compact .release-watch-cover-frame { max-width: 100%; }
+.release-watch-item-list.is-compact .release-watch-cover { max-height: 280px; }
+.release-watch-item-list.is-compact .release-watch-cover-frame.is-portrait { width: min(100%, calc(280px * var(--cover-ratio, 0.735))); }
 .release-watch-item-list.is-compact .release-watch-item-actions { padding-left: 12px; }
 .release-watch-item-list.is-compact .release-watch-item h3 { font-size: 16px; }
 .release-watch-item-list.is-compact .release-watch-item-facts { gap: 10px; }
@@ -4852,7 +4855,7 @@ dialog.image-preview-dialog[open] {
   .release-watch-item-actions .release-watch-main-add { min-width: 160px; }
   .release-watch-source-links { display: flex; flex-wrap: wrap; gap: 7px 14px; margin: 0 0 0 auto; }
   .release-watch-media-links { display: flex; flex-wrap: wrap; gap: 7px 14px; }
-  .release-watch-item-list.is-compact .release-watch-cover-frame { width: 100%; }
+  .release-watch-item-list.is-compact .release-watch-cover-frame { max-width: 100%; }
 }
 @media (max-width: 980px) {
   
@@ -4882,8 +4885,11 @@ dialog.image-preview-dialog[open] {
   .release-watch-item-list.is-compact .release-watch-item:not(.has-cover) { grid-template-columns: minmax(0, 1fr); }
   .release-watch-source-fields .release-watch-wide { grid-column: auto; }
   .release-watch-item, .release-watch-item:not(.has-cover), .release-watch-item-list.is-compact .release-watch-item { grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 12px; }
-  .release-watch-cover-frame { width: min(100%, 440px); justify-self: center; }
-  .release-watch-item-list.is-compact .release-watch-cover-frame { width: min(100%, 320px); justify-self: start; }
+  .release-watch-cover-frame { max-width: min(100%, 440px); justify-self: center; }
+  .release-watch-cover { max-height: 360px; }
+  .release-watch-cover-frame.is-portrait { width: min(100%, calc(360px * var(--cover-ratio, 0.735))); justify-self: center; }
+  .release-watch-item-list.is-compact .release-watch-cover-frame.is-portrait { justify-self: start; }
+  .release-watch-item-list.is-compact .release-watch-cover-frame { max-width: min(100%, 320px); justify-self: start; }
   .release-watch-item-content, .release-watch-item-actions { grid-column: 1; }
   .release-watch-item h3 { font-size: 15px; }
   .release-watch-item-actions, .release-watch-item-list.is-compact .release-watch-item-actions { align-items: center; gap: 6px 10px; padding-top: 10px; border-top: 1px solid #e8e4df; border-left: 0; }
@@ -5102,9 +5108,9 @@ h2:has(.section-title-icon), h3:has(.section-title-icon) { display: flex; align-
   display: block;
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
 }
-.work-item-hero-cover.jellyfin-cover img { object-fit: cover; }
+.work-item-hero-cover.jellyfin-cover img { object-fit: contain; }
 .work-item-cover-placeholder {
   display: flex;
   width: 100%;
@@ -5780,7 +5786,7 @@ h2:has(.section-title-icon), h3:has(.section-title-icon) { display: flex; align-
 .catalog-work-card { display: grid; min-width: 0; grid-template-columns: 70px minmax(0,1fr); gap: 11px; align-items: start; padding: 0; border: 0; border-radius: 0; background: transparent; text-align: left; }
 .catalog-work-card:hover { background: transparent !important; }
 .catalog-cover { display: grid; width: 70px; aspect-ratio: 2 / 3; overflow: hidden; place-items: center; background: #eee9e5; color: #a6908b; }
-.catalog-cover img { width: 100%; height: 100%; object-fit: cover; }
+.catalog-cover img { width: 100%; height: 100%; object-fit: contain; }
 .catalog-work-copy { display: grid; min-width: 0; gap: 4px; padding-top: 3px; }
 .catalog-work-copy strong { color: #6c3547; font-size: 12px; }
 .catalog-work-copy > span { display: -webkit-box; overflow: hidden; color: #37352f; font-size: 12px; line-height: 1.45; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }

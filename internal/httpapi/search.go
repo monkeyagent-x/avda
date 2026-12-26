@@ -318,7 +318,7 @@ func (s *server) searchJavDB(ctx context.Context, query string, limit int) ([]se
 	}
 	items := make([]search.Item, 0, len(page.Items))
 	for _, item := range page.Items {
-		items = append(items, search.Item{ID: item.VideoID, Number: item.Number, Title: item.Title, Kind: "JavDB 作品", Date: item.ReleaseDate, Actors: item.Actors, URL: item.URL, Thumbnail: item.Thumbnail})
+		items = append(items, search.Item{ID: item.VideoID, Number: item.Number, Title: item.Title, Kind: "JavDB 作品", Date: item.ReleaseDate, Actors: item.Actors, URL: item.URL, Thumbnail: javdb.PreferOriginalCoverURL(item.Thumbnail)})
 	}
 	return items, nil
 }

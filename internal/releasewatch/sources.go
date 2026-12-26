@@ -727,13 +727,7 @@ func resolveExternalURL(raw, base string) string {
 		return ""
 	}
 	resolved := baseURL.ResolveReference(ref)
-	if host := strings.ToLower(strings.TrimSuffix(resolved.Hostname(), ".")); host == "jdbstatic.com" || strings.HasSuffix(host, ".jdbstatic.com") {
-		if strings.Contains(strings.ToLower(resolved.Path), "/thumbs/") {
-			resolved.Path = strings.Replace(resolved.Path, "/thumbs/", "/covers/", 1)
-			resolved.RawPath = ""
-		}
-	}
-	return safeExternalURL(resolved.String())
+	return safeExternalURL(javdb.PreferOriginalCoverURL(resolved.String()))
 }
 
 func looksLikeChallenge(value string) bool {

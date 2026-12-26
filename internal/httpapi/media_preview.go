@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"avda/internal/files"
+	"avda/internal/integrations/javdb"
 	"avda/internal/metadata"
 )
 
@@ -281,7 +282,7 @@ func (s *server) metadataImagePreview(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "invalid_image_url", "图片地址无效")
 		return
 	}
-	preview, err := s.readRemoteImage(r.Context(), request.URL)
+	preview, err := s.readRemoteImage(r.Context(), javdb.PreferOriginalCoverURL(request.URL))
 	if err != nil {
 		if errors.Is(err, files.ErrRemoteImageUnavailable) {
 			fail(w, http.StatusUnprocessableEntity, "image_unavailable", "图片地址无法安全读取或内容不受支持")
