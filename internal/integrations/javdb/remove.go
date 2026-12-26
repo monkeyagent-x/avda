@@ -57,5 +57,5 @@ func (m *SessionManager) RemoveFromList(ctx context.Context, videoID VideoID, li
 	if !ok {
 		return RemoveResult{Status: StatusUnexpected, Outcome: RemoveNotAttempted}
 	}
-	return removeFromListApp(ctx, appClient, videoID, listID)
+	return removeFromListApp(ctx, m, appClient, videoID, listID)
 }

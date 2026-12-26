@@ -31,6 +31,7 @@ func newAppSessionManagerForTest(t *testing.T, handler http.HandlerFunc) *javdb.
 	if err != nil {
 		t.Fatal("could not create JavDB session manager")
 	}
+	manager.SetRequestInterval(time.Millisecond)
 	t.Cleanup(manager.Close)
 
 	res, err := manager.ReplaceAppTokenPersisted(context.Background(), "secret-jwt-token", upstream.URL, make([]byte, 32), func([]byte) error { return nil })

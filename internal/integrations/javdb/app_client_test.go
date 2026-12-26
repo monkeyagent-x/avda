@@ -77,6 +77,18 @@ func (f *fakeAppSDK) GetMovie(context.Context, string) (sdkmovie.Movie, error) {
 	}, nil
 }
 
+func (f *fakeAppSDK) ListEntityMovies(_ context.Context, _ string, _ string, opt sdkjavdb.EntityMoviesQuery) (sdkmovie.Page, error) {
+	if opt.Page > 1 {
+		return sdkmovie.Page{}, nil
+	}
+	return sdkmovie.Page{Items: []sdkmovie.Movie{{
+		ID:     "ZY5eq",
+		Number: "SSIS-001",
+		Title:  "Sample Title",
+		Fields: map[string]any{"id": "ZY5eq", "number": "SSIS-001", "title": "Sample Title"},
+	}}}, nil
+}
+
 func (f *fakeAppSDK) AllEntityMovies(context.Context, string, string, sdkjavdb.EntityMoviesQuery, int) ([]sdkmovie.Movie, error) {
 	return []sdkmovie.Movie{{
 		ID:     "ZY5eq",
@@ -127,6 +139,7 @@ func TestAppTokenModeEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m.Close()
+	m.SetRequestInterval(time.Millisecond)
 	m.appFactory = func(host, token string) (appSDKClient, error) {
 		return fake, nil
 	}
@@ -150,6 +163,7 @@ func TestAppTokenModeEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer m2.Close()
+	m2.SetRequestInterval(time.Millisecond)
 	m2.appFactory = func(host, token string) (appSDKClient, error) {
 		if token != "jwt-token-1" {
 			t.Fatalf("restored token = %q, want jwt-token-1", token)

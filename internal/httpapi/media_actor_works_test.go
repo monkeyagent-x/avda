@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"avda/internal/domain"
 	"avda/internal/integrations/javdb"
@@ -73,6 +74,7 @@ func setupActorWorksTestServer(t *testing.T, searchHandler func(query string) []
 	if err != nil {
 		t.Fatal(err)
 	}
+	manager.SetRequestInterval(time.Millisecond)
 	t.Cleanup(manager.Close)
 
 	h := New(st, Options{

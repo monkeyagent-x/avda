@@ -97,11 +97,18 @@ func (m *SessionManager) ActorFilmography(ctx context.Context, actorID, actorNam
 	if m == nil || !collectionIDPattern.MatchString(actorID) {
 		return ActorFilmography{}, errors.New("invalid JavDB actor id")
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if !m.acquire(ctx) {
+		return ActorFilmography{}, ErrPageSessionUnavailable
+	}
+	defer m.release()
 	appClient, ok := m.activeAppClient()
 	if !ok {
 		return ActorFilmography{}, ErrPageSessionUnavailable
 	}
-	return actorFilmographyApp(ctx, appClient, actorID, actorName)
+	return actorFilmographyApp(ctx, m, appClient, actorID, actorName)
 }
 
 // ResolvePreviewURL resolves a video's HLS preview URL via the App API.

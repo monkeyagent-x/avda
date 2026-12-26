@@ -92,7 +92,7 @@ func (m *SessionManager) UserLists(ctx context.Context) UserListsResult {
 	if !ok {
 		return UserListsResult{Status: StatusUnexpected}
 	}
-	result := userListsApp(ctx, appClient)
+	result := userListsApp(ctx, m, appClient)
 
 	m.mu.Lock()
 	if !m.closed && m.active == active {

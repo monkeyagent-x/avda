@@ -52,5 +52,5 @@ func (m *SessionManager) AddToList(ctx context.Context, videoID VideoID, listID 
 	if !ok {
 		return AddResult{Status: StatusUnexpected, Outcome: AddNotAttempted}
 	}
-	return addToListApp(ctx, appClient, videoID, listID)
+	return addToListApp(ctx, m, appClient, videoID, listID)
 }

@@ -112,8 +112,12 @@ func (p *Poller) Run(ctx context.Context) error {
 	// Older discoveries were stored before actor enrichment was added. Backfill
 	// their JavDB actor data once at startup so they do not remain incomplete
 	// until the next source scan happens to return them again.
-	go p.backfillReleaseItemActors(ctx)
-	p.startReleaseMediaBackfill(ctx)
+	go func() {
+		p.backfillReleaseItemActors(ctx)
+		if ctx.Err() == nil {
+			p.startReleaseMediaBackfill(ctx)
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
@@ -224,7 +228,7 @@ func (p *Poller) backfillReleaseItemActors(ctx context.Context) {
 		go func(candidate domain.ReleaseItem) {
 			defer wait.Done()
 			defer func() { <-slots }()
-			lookupCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+			lookupCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 			defer cancel()
 			_, _ = p.enrichReleaseItemActors(lookupCtx, candidate, 0)
 		}(item)
@@ -458,8 +462,8 @@ func (p *Poller) enrichReleaseItem(parent context.Context, item domain.ReleaseIt
 			}
 			selection = (metadata.Coordinator{Adapters: registry}).PreferredSelection(selection)
 			if len(selection) > 0 {
-				lookupCtx, cancel := context.WithTimeout(parent, 8*time.Second)
-				result, lookupErr := (metadata.Coordinator{Adapters: registry}).Lookup(lookupCtx, metadata.MetadataQuery{MediaType: "jav", Number: item.Number, Timeout: 8 * time.Second}, metadata.Selection{Adapters: selection})
+				lookupCtx, cancel := context.WithTimeout(parent, 20*time.Second)
+				result, lookupErr := (metadata.Coordinator{Adapters: registry}).Lookup(lookupCtx, metadata.MetadataQuery{MediaType: "jav", Number: item.Number, Timeout: 20 * time.Second}, metadata.Selection{Adapters: selection})
 				cancel()
 				if lookupErr == nil {
 					gallery := metadataGalleryImages(result)
@@ -512,7 +516,7 @@ func (p *Poller) enrichReleaseItem(parent context.Context, item domain.ReleaseIt
 			}
 		}
 		if javDBFirst && !hasJavDBSource {
-			lookupCtx, cancel := context.WithTimeout(parent, 8*time.Second)
+			lookupCtx, cancel := context.WithTimeout(parent, 15*time.Second)
 			if detailURL := p.findJavDBDetailURL(lookupCtx, item.Number); detailURL != "" {
 				gallerySources = append(gallerySources, domain.ReleaseSourceLink{Provider: "javdb", DetailURL: detailURL})
 			}
@@ -540,7 +544,7 @@ func (p *Poller) enrichReleaseItem(parent context.Context, item domain.ReleaseIt
 					results[index] = galleryResult{err: parent.Err()}
 					return
 				}
-				lookupCtx, cancel := context.WithTimeout(parent, 10*time.Second)
+				lookupCtx, cancel := context.WithTimeout(parent, 20*time.Second)
 				assets, err := p.fetcher.PreviewGallery(lookupCtx, candidate)
 				cancel()
 				results[index] = galleryResult{assets: assets, err: err}
@@ -728,7 +732,7 @@ func (p *Poller) enrichReleaseItemActors(parent context.Context, item domain.Rel
 		if !strings.EqualFold(strings.TrimSpace(source.Provider), "javdb") || strings.TrimSpace(source.DetailURL) == "" {
 			continue
 		}
-		lookupCtx, cancel := context.WithTimeout(parent, 4*time.Second)
+		lookupCtx, cancel := context.WithTimeout(parent, 45*time.Second)
 		actors := p.fetcher.actorsFromJavDBDetail(lookupCtx, source.DetailURL)
 		cancel()
 		lookups++

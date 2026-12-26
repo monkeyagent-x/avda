@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"avda/internal/integrations/javdb"
 	"avda/internal/store"
@@ -42,6 +43,7 @@ func TestJavDBAppTokenEndpointsAndClear(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer manager.Close()
+	manager.SetRequestInterval(time.Millisecond)
 
 	h := New(st, Options{
 		JavDB:                     manager,

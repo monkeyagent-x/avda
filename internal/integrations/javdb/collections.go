@@ -42,6 +42,13 @@ func (p *CollectionProvider) List(ctx context.Context, kind collection.Kind) ([]
 	default:
 		return nil, errors.New("JavDB does not support this collection type")
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if !p.Session.acquire(ctx) {
+		return nil, ErrPageSessionUnavailable
+	}
+	defer p.Session.release()
 	appClient, ok := p.Session.activeAppClient()
 	if !ok {
 		return nil, ErrPageSessionUnavailable

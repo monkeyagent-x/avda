@@ -27,10 +27,17 @@ type SessionManager struct {
 	lastCheck     CheckStatus
 	checkedAt     time.Time
 	lastRequestAt time.Time
+	// requestInterval is the minimum gap between JavDB requests. Zero uses
+	// defaultRequestInterval. Tests may shorten it.
+	requestInterval time.Duration
 
 	timeout    time.Duration
 	appFactory func(host, token string) (appSDKClient, error)
 }
+
+// defaultRequestInterval spaces JavDB App API calls. The previous 900ms gap
+// still let startup backfill and scans trip the site's rate limit.
+const defaultRequestInterval = 3 * time.Second
 
 // NewSessionManager creates an in-memory manager. A zero timeout selects the
 // bounded default.
@@ -186,9 +193,29 @@ func (m *SessionManager) acquire(ctx context.Context) bool {
 	case <-ctx.Done():
 		return false
 	}
-	const minimumInterval = 900 * time.Millisecond
+	if !m.pace(ctx) {
+		m.release()
+		return false
+	}
+	return true
+}
+
+// pace waits until the next JavDB request is allowed and records that slot.
+// The caller must already hold the operation lock when a later page or
+// readback would otherwise be sent immediately after the first request.
+func (m *SessionManager) pace(ctx context.Context) bool {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return false
+	}
 	m.rateMu.Lock()
-	wait := time.Until(m.lastRequestAt.Add(minimumInterval))
+	interval := m.requestInterval
+	if interval <= 0 {
+		interval = defaultRequestInterval
+	}
+	wait := time.Until(m.lastRequestAt.Add(interval))
 	m.rateMu.Unlock()
 	if wait > 0 {
 		timer := time.NewTimer(wait)
@@ -196,7 +223,6 @@ func (m *SessionManager) acquire(ctx context.Context) bool {
 		select {
 		case <-timer.C:
 		case <-ctx.Done():
-			m.release()
 			return false
 		}
 	}
@@ -204,6 +230,18 @@ func (m *SessionManager) acquire(ctx context.Context) bool {
 	m.lastRequestAt = time.Now()
 	m.rateMu.Unlock()
 	return true
+}
+
+// SetRequestInterval changes the minimum gap between JavDB requests.
+// A non-positive duration restores the default. Tests use this to avoid
+// waiting through the production interval.
+func (m *SessionManager) SetRequestInterval(interval time.Duration) {
+	if m == nil {
+		return
+	}
+	m.rateMu.Lock()
+	m.requestInterval = interval
+	m.rateMu.Unlock()
 }
 
 func (m *SessionManager) acquireUnconditionally() { m.operations <- struct{}{} }
